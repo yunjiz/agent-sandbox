@@ -1,0 +1,73 @@
+"""Reads files that a sandbox wrote. Everything here is untrusted.
+
+The agent controls its /out folder, so a "result file" might be a symlink to one
+of your private files, a pipe that never ends, or enormous.
+"""
+import json
+import os
+import stat
+
+
+def read_untrusted(path, limit=1_000_000, tail=False) -> bytes:
+    """Reads a regular file only, never following a symlink, up to `limit` bytes."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return b""
+    with os.fdopen(fd, "rb") as f:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            return b""
+        if tail and info.st_size > limit:
+            f.seek(info.st_size - limit)
+        return f.read(limit)
+
+
+def is_regular_file(path) -> bool:
+    try:
+        return stat.S_ISREG(os.lstat(path).st_mode)
+    except OSError:
+        return False
+
+
+def folder_size(path) -> int:
+    total = 0
+    for root, _, files in os.walk(path, followlinks=False):
+        for name in files:
+            try:
+                total += os.lstat(os.path.join(root, name)).st_size
+            except OSError:
+                pass
+    return total
+
+
+def parse_events(raw: bytes) -> dict:
+    """Turns OpenCode's JSON event stream into counts and readable progress."""
+    out = {"steps": 0, "tool_calls": 0, "input_tokens": 0, "output_tokens": 0,
+           "summary": None, "error": None, "progress": []}
+    for line in raw.splitlines():
+        try:
+            event = json.loads(line)
+            part = event.get("part") or {}
+            kind = event.get("type")
+            if kind == "step_finish":
+                tokens = part.get("tokens") or {}
+                cache = tokens.get("cache") or {}
+                out["steps"] += 1
+                out["input_tokens"] += int(tokens.get("input", 0)) + int(cache.get("read", 0))
+                out["output_tokens"] += int(tokens.get("output", 0)) + int(tokens.get("reasoning", 0))
+            elif kind == "tool_use":
+                state = part.get("state") or {}
+                given = state.get("input") or {}
+                what = state.get("title") or given.get("command") or given.get("filePath") or ""
+                out["tool_calls"] += 1
+                out["progress"].append(f"[{part.get('tool', 'tool')}] {str(what)[:200]}")
+            elif kind == "text" and part.get("text"):
+                out["summary"] = str(part["text"])[:4000]
+                out["progress"].append(str(part["text"])[:500])
+            elif kind == "error":
+                out["error"] = json.dumps(event.get("error") or event)[:1000]
+                out["progress"].append(f"[error] {out['error'][:300]}")
+        except (ValueError, TypeError, AttributeError):
+            continue  # a half-written or malformed line
+    return out

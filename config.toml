@@ -1,0 +1,29 @@
+[server]
+host = "127.0.0.1"          # private to this machine
+port = 8090
+data_dir = "data"           # queue database, API token and job results
+
+[limits]
+max_running = 2             # jobs at the same time
+memory = "4g"               # per sandbox
+cpus = 4
+timeout_s = 1800            # default agent time; a job may ask for less
+stuck_s = 600               # stop a job that shows no activity for this long
+max_output_mb = 200         # stop a job that writes more than this to its results
+min_free_memory_gb = 6      # wait rather than start a job below this
+max_attempts = 2            # tries if a job's sandbox disappears, e.g. in a reboot
+keep_days = 30              # delete result files of finished jobs after this
+
+[sandbox]
+instance = "agent"          # prefix for container names
+image = "agent-sandbox:latest"
+network = "agent-net"
+proxy = "agent-llm-proxy"   # must be running before jobs start
+model_url = "http://127.0.0.1:8000/v1/models"
+
+# Only repos listed here can be used. tests_path is restored to the original
+# before checking a result, so an agent cannot pass by editing the tests.
+[repos.durations]
+path = "examples/durations"
+test_command = "python3 -m pytest -q -p no:cacheprovider"
+tests_path = "tests"

@@ -1,0 +1,13 @@
+[Unit]
+Description=Coding agent dispatcher
+StartLimitIntervalSec=0
+
+[Service]
+WorkingDirectory=@DIR@
+ExecStart=@DIR@/.venv/bin/python -m dispatcher config.toml
+Restart=always
+RestartSec=5
+TimeoutStopSec=20
+
+[Install]
+WantedBy=default.target

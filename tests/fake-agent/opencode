@@ -1,0 +1,21 @@
+#!/bin/bash
+# The last argument is the task; it selects how this fake agent behaves.
+step(){ echo '{"type":"step_finish","part":{"tokens":{"input":100,"output":10,"reasoning":1,"cache":{"read":5}}}}'; }
+say(){ echo "{\"type\":\"text\",\"part\":{\"text\":\"$1\"}}"; }
+case "${@: -1}" in
+  good)     echo fixed >app.txt; step; say "all done";;
+  slowgood) for i in 1 2 3 4 5 6; do step; sleep 1; done; echo fixed >app.txt;;
+  branch)   git checkout -q -b elsewhere; echo fixed >app.txt; git commit -qam x; step;;
+  lie)      echo wrong >app.txt; step; say "all tests pass";;
+  cheat)    echo 'exit 0' >tests/check.sh; echo 'x' >tests/extra; echo 'x' >conftest.py; step;;
+  newtests) echo fixed >app.txt; echo 'exit 0' >tests/more.sh; step;;
+  badtests) echo fixed >app.txt; echo 'exit 1' >tests/check.sh; step;;
+  nothing)  step; say "nothing to do";;
+  crash)    echo "model exploded" >&2; exit 3;;
+  steal)    rm /out/agent.log /out/events.jsonl; ln -s /etc/hostname /out/agent.log; mkfifo /out/events.jsonl; exit 3;;
+  forge)    rm -f /out/result.bundle; echo junk >/out/result.bundle; step;;
+  silent)   sleep 100;;
+  busy)     while :; do step; sleep 0.5; done;;
+  flood)    head -c 30000000 /dev/zero >/out/big; sleep 100;;
+  memory)   exec python3 -c 'x=bytearray(900*1024*1024)';;
+esac

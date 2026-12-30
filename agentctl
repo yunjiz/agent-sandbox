@@ -1,0 +1,99 @@
+#!/usr/bin/env python3
+"""Command-line client for the dispatcher. Run ./agentctl --help."""
+import argparse, json, re, sys, tomllib, urllib.error, urllib.request
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+FINISHED = {"succeeded", "tests_failed", "no_changes", "failed", "timed_out", "stuck", "cancelled"}
+
+
+def clean(text):
+    """Agent output is untrusted: drop control codes that could affect the terminal."""
+    return re.sub(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]", "", str(text))
+
+
+def call(path, body=None, method=None):
+    request = urllib.request.Request(URL + path, method=method, headers={
+        "Authorization": "Bearer " + TOKEN, "Content-Type": "application/json"},
+        data=json.dumps(body).encode() if body is not None else None)
+    try:
+        with urllib.request.urlopen(request, timeout=90) as r:
+            raw, kind = r.read().decode(), r.headers.get_content_type()
+            return json.loads(raw) if kind == "application/json" else raw
+    except urllib.error.HTTPError as e:
+        sys.exit(f"error {e.code}: {clean(e.read().decode())}")
+    except urllib.error.URLError as e:
+        sys.exit(f"cannot reach the dispatcher at {URL}: {e.reason}")
+
+
+def show(job):
+    print(f"{job['id']}  {job['status']}  repo={job['repo']}  attempts={job['attempts']}")
+    if job["files_changed"]:
+        print(f"  changes: {job['files_changed']} file(s), +{job['lines_added']} -{job['lines_removed']}")
+    if job["agent_seconds"] is not None:
+        print(f"  agent: {job['agent_seconds']}s, {job['steps']} steps, {job['tool_calls']} tool calls, "
+              f"{job['input_tokens']} in / {job['output_tokens']} out tokens")
+    for w in job["warnings"]:
+        print("  WARNING:", clean(w))
+    if job["detail"]:
+        print("  detail:", clean(job["detail"]))
+
+
+def watch(job_id):
+    shown, last = 0, None
+    while True:
+        job = call(f"/jobs/{job_id}?wait_s=2")
+        lines = call(f"/jobs/{job_id}/progress")["progress"]
+        for line in lines[shown:]:
+            print("  " + clean(line))
+        shown = len(lines)
+        if job["status"] != last:
+            last = job["status"]
+            print("status:", last)
+            if last == "queued" and (why := call("/health")["waiting_reason"]):
+                print("  waiting:", why)
+        if job["status"] in FINISHED:
+            show(job)
+            return 0 if job["status"] == "succeeded" else 1
+
+
+p = argparse.ArgumentParser(description="Send coding jobs to the dispatcher.")
+p.add_argument("--config", default=ROOT / "config.toml")
+s = p.add_subparsers(dest="cmd", required=True)
+a = s.add_parser("submit", help="queue a job")
+a.add_argument("repo"); a.add_argument("task")
+a.add_argument("--timeout", type=int, help="seconds"); a.add_argument("--key", help="idempotency key")
+a.add_argument("--watch", action="store_true", help="follow it until it finishes")
+s.add_parser("list", help="recent jobs")
+for name, text in [("status", "one job"), ("watch", "follow a job"), ("diff", "the changes it made"),
+                   ("log", "errors and test output"), ("cancel", "stop a job")]:
+    s.add_parser(name, help=text).add_argument("id")
+s.add_parser("stats", help="success rate, time and tokens"); s.add_parser("repos", help="allowed repos")
+s.add_parser("health", help="is it running, and what is it waiting for")
+args = p.parse_args()
+
+cfg_path = Path(args.config).resolve()
+server = tomllib.loads(cfg_path.read_text()).get("server", {})
+URL = f"http://{server.get('host', '127.0.0.1')}:{server.get('port', 8090)}"
+try:
+    TOKEN = (cfg_path.parent / server.get("data_dir", "data") / "token").read_text().strip()
+except FileNotFoundError:
+    sys.exit("no API token yet: start the dispatcher first")
+
+if args.cmd == "submit":
+    job = call("/jobs", {"repo": args.repo, "task": args.task, "timeout_s": args.timeout, "idempotency_key": args.key})
+    print("job", job["id"], job["status"])
+    sys.exit(watch(job["id"]) if args.watch else 0)
+elif args.cmd == "watch":
+    sys.exit(watch(args.id))
+elif args.cmd == "list":
+    for j in call("/jobs"):
+        print(f"{j['id']}  {j['status']:<12} {j['repo']:<16} {clean(j['task'])[:60]!r}")
+elif args.cmd == "status":
+    show(call(f"/jobs/{args.id}"))
+elif args.cmd in ("diff", "log"):
+    print("\n".join(clean(l) for l in call(f"/jobs/{args.id}/{args.cmd}").split("\n")))
+elif args.cmd == "cancel":
+    show(call(f"/jobs/{args.id}/cancel", method="POST"))
+else:
+    print(json.dumps(call("/" + args.cmd), indent=2))

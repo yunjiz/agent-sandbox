@@ -1,0 +1,7 @@
+jobs/
+data/
+examples/
+image/opencode
+.venv/
+__pycache__/
+.pytest_cache/

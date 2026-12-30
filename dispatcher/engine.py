@@ -1,0 +1,397 @@
+r"""Runs queued jobs in sandboxes and decides how each one ended.
+
+queued -> running -> verifying -> succeeded | tests_failed
+                 \-> no_changes | failed | timed_out | stuck | cancelled
+"""
+import asyncio
+import fcntl
+import logging
+import os
+import shutil
+import time
+import urllib.request
+from pathlib import Path
+
+from . import results
+from .config import Config
+from .store import Store
+
+log = logging.getLogger("dispatcher")
+GRACE_S = 60          # extra time after the agent's own timeout to export its work
+VERIFY_TIMEOUT_S = 600
+PATCH_LIMIT = 5_000_000
+SEPARATOR = b"\n---PATCH---\n"
+TEST_SETTINGS = {"conftest.py", "pytest.ini", "pyproject.toml", "setup.cfg", "tox.ini", "package.json", "Makefile"}
+
+LOAD_RESULT = """set -euo pipefail
+git clone -q /in/repo.bundle /workspace/v; cd /workspace/v; base=$(git rev-parse HEAD)
+git -c transfer.fsckObjects=true fetch -q /out/result.bundle "refs/heads/$BRANCH"
+git checkout -q --detach FETCH_HEAD
+"""
+# Runs none of the agent's code, so the diff it prints can be trusted.
+EXPORT = LOAD_RESULT + """if [ -n "$TESTS" ]; then
+  git diff --name-only --no-renames --diff-filter=MDT "$base" HEAD -- "$TESTS" | sed 's/^/EDITED_TEST /'
+fi
+git diff --numstat --no-renames "$base" HEAD
+printf '\\n---PATCH---\\n'
+git diff --binary "$base" HEAD
+"""
+VERIFY = LOAD_RESULT + """if [ -n "$TESTS" ]; then
+  rm -rf -- "$TESTS"; git checkout -q "$base" -- "$TESTS"
+fi
+exec 2>&1; bash -c "$TEST_CMD"
+"""
+# The same tests plus whatever tests the agent wrote.
+VERIFY_OWN = LOAD_RESULT + """exec 2>&1; bash -c "$TEST_CMD"
+"""
+
+
+class Cancelled(Exception):
+    pass
+
+
+class Engine:
+    def __init__(self, config: Config):
+        self.c = config
+        config.data_dir.mkdir(parents=True, exist_ok=True)
+        os.chmod(config.data_dir, 0o700)
+        # Two dispatchers sharing one queue would run every job twice.
+        self._lock = open(config.data_dir / "lock", "w")
+        try:
+            fcntl.flock(self._lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            raise SystemExit("another dispatcher is already using this data folder")
+        self.store = Store(config.data_dir / "jobs.db")
+        self.tasks: dict[str, asyncio.Task] = {}
+        self.waiting_reason = None
+        self._wake = asyncio.Event()
+        self._loop_task = None
+
+    # ---- lifecycle ----
+
+    async def start(self):
+        for job in self.store.active():
+            await self._recover(job)
+        self._loop_task = asyncio.create_task(self._schedule())
+
+    async def stop(self):
+        """Stops supervising. Sandboxes keep running and are picked up on restart."""
+        tasks = [self._loop_task, *self.tasks.values()]
+        for t in tasks:
+            t.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+    async def _recover(self, job):
+        state = await self._inspect(job["id"])
+        # After a reboot the sandbox still exists but was cut off mid-job.
+        if state and not state[0] and not self._completed(job):
+            await self._remove(job["id"])
+            state = None
+        if job["status"] == "verifying" or state:
+            log.info("job %s: resuming after restart", job["id"])
+            self._supervise(job["id"])
+        elif job["cancel_requested"]:
+            self._finish(job["id"], "cancelled")
+        elif job["attempts"] < self.c.max_attempts:
+            log.info("job %s: sandbox is gone, queueing again", job["id"])
+            self.store.update(job["id"], status="queued", started_at=None)
+        else:
+            self._finish(job["id"], "failed", detail="the sandbox disappeared and no attempts are left")
+
+    # ---- used by the API ----
+
+    def submit(self, repo, task, timeout_s, key):
+        job, created = self.store.add(repo, task, timeout_s, key)
+        self._wake.set()
+        return job, created
+
+    def cancel(self, job_id):
+        job = self.store.get(job_id)
+        if job["status"] == "queued":
+            self._finish(job_id, "cancelled")
+        elif job["finished_at"] is None:
+            self.store.update(job_id, cancel_requested=1)  # noticed within a second
+        return self.store.get(job_id)
+
+    def folder(self, job) -> Path:
+        return self.c.data_dir / "jobs" / job["id"] / f"attempt-{max(job['attempts'], 1)}"
+
+    def _completed(self, job):
+        """run-task writes result.json last, so its absence means the sandbox was cut off."""
+        return results.is_regular_file(self.folder(job) / "out/result.json")
+
+    # ---- scheduling ----
+
+    async def _schedule(self):
+        last_cleanup = 0
+        while True:
+            try:
+                while len(self.tasks) < self.c.max_running and (job := self.store.next_queued()):
+                    self.waiting_reason = await self._not_ready()
+                    if self.waiting_reason:
+                        break
+                    # The job may have been cancelled while we were checking.
+                    if self.store.get(job["id"])["status"] != "queued":
+                        continue
+                    self.store.update(job["id"], status="running", started_at=time.time(),
+                                      attempts=job["attempts"] + 1)
+                    self._supervise(job["id"])
+                if not self.store.next_queued():
+                    self.waiting_reason = None
+                if time.time() - last_cleanup > 3600:
+                    last_cleanup = time.time()
+                    self._delete_old_results()
+            except Exception:
+                log.exception("scheduler error; retrying")
+            self._wake.clear()
+            try:
+                await asyncio.wait_for(self._wake.wait(), 3)
+            except TimeoutError:
+                pass
+
+    async def _not_ready(self):
+        """Why a job cannot start right now, or None. Waiting beats failing."""
+        with open("/proc/meminfo") as f:
+            free = next(int(l.split()[1]) for l in f if l.startswith("MemAvailable")) / 1024**2
+        if free < self.c.min_free_memory_gb:
+            return f"low memory: {free:.1f} GB available, {self.c.min_free_memory_gb} needed"
+        code, out = await self._docker("inspect", "-f", "{{.State.Running}}", self.c.proxy)
+        if code or out.strip() != b"true":
+            return f"the model proxy '{self.c.proxy}' is not running (run ./setup.sh)"
+
+        def ask():
+            with urllib.request.urlopen(self.c.model_url, timeout=5) as r:
+                return r.status == 200
+        try:
+            ok = await asyncio.to_thread(ask)
+        except Exception:
+            ok = False
+        return None if ok else "the model server is not answering"
+
+    def _delete_old_results(self):
+        if self.c.keep_days <= 0:
+            return
+        for job_id in self.store.finished_before(time.time() - self.c.keep_days * 86400):
+            shutil.rmtree(self.c.data_dir / "jobs" / job_id, ignore_errors=True)
+
+    # ---- one job ----
+
+    def _supervise(self, job_id):
+        task = asyncio.create_task(self._run(job_id))
+        self.tasks[job_id] = task
+
+        def done(_):
+            self.tasks.pop(job_id, None)
+            self._wake.set()
+        task.add_done_callback(done)
+
+    def _finish(self, job_id, status, **values):
+        self.store.update(job_id, status=status, finished_at=time.time(), **values)
+        log.info("job %s: %s %s", job_id, status, values.get("detail") or "")
+
+    async def _run(self, job_id):
+        try:
+            if self.store.get(job_id)["status"] == "running":
+                ending = await self._run_agent(self.store.get(job_id))
+                await self._remove(job_id)
+                if ending:
+                    return self._finish(job_id, ending[0], detail=ending[1])
+                self.store.update(job_id, status="verifying")
+            await self._verify(self.store.get(job_id))
+        except asyncio.CancelledError:
+            raise  # the dispatcher is stopping; leave the sandbox alone
+        except Cancelled:
+            self._finish(job_id, "cancelled")
+        except Exception as e:
+            log.exception("job %s", job_id)
+            await self._remove(job_id)
+            self._finish(job_id, "failed", detail=f"dispatcher error: {e}"[:1000])
+
+    async def _run_agent(self, job):
+        """Runs the agent. Returns (status, detail) if the job is over, else None."""
+        job_id, folder = job["id"], self.folder(job)
+        if not await self._inspect(job_id):
+            await self._start_sandbox(job, folder)
+
+        deadline = job["started_at"] + job["timeout_s"] + GRACE_S
+        seen, last_activity, ending = -1, time.monotonic(), None
+        while True:
+            state = await self._inspect(job_id)
+            if not state:
+                ending = ("failed", "the sandbox disappeared while running")
+                break
+            running, exit_code, oom = state
+            if not running:
+                break
+            size = results.folder_size(folder / "out")
+            if size != seen:
+                seen, last_activity = size, time.monotonic()
+            if self.store.get(job_id)["cancel_requested"]:
+                ending = ("cancelled", None)
+            elif time.time() > deadline:
+                ending = ("timed_out", "did not stop in time; unfinished work was lost")
+            elif time.monotonic() - last_activity > self.c.stuck_s:
+                ending = ("stuck", f"no activity for {self.c.stuck_s} seconds")
+            elif size > self.c.max_output_mb * 1024**2:
+                ending = ("failed", f"wrote more than {self.c.max_output_mb} MB of output")
+            if ending:
+                break
+            await asyncio.sleep(1)
+
+        seen = results.parse_events(results.read_untrusted(folder / "out/events.jsonl", 20_000_000))
+        self.store.update(job_id, agent_seconds=round(time.time() - job["started_at"], 1),
+                          **{k: seen[k] for k in ("summary", "steps", "tool_calls", "input_tokens", "output_tokens")})
+        if ending:
+            return ending
+        if exit_code == 137 and not oom and not self._completed(job):
+            return "failed", "the sandbox was killed from outside"
+        if exit_code == 124 or exit_code == 137 and not oom:
+            return "timed_out", f"the agent used all of its {job['timeout_s']} seconds"
+        if exit_code:
+            text = results.read_untrusted(folder / "out/agent.log", 1000, tail=True).decode(errors="replace")
+            reason = "ran out of memory" if oom else seen["error"] or text.strip() or "no error message"
+            return "failed", f"agent exited with code {exit_code}: {reason}"
+        if not results.is_regular_file(folder / "out/result.bundle"):
+            return "no_changes", seen["error"] or "the agent finished without changing anything"
+        return None
+
+    async def _start_sandbox(self, job, folder):
+        repo = self.c.repos.get(job["repo"])
+        if not repo:
+            raise RuntimeError(f"repo '{job['repo']}' is no longer in config.toml")
+        shutil.rmtree(folder, ignore_errors=True)
+        (folder / "in").mkdir(parents=True)
+        (folder / "out").mkdir()
+        (folder / "in/task.txt").write_text(job["task"])
+        # The sandbox gets a copy of the committed code, never the repo itself.
+        _, branch = await self._exec("git", "-C", str(repo.path), "branch", "--show-current")
+        refs = ["HEAD", *branch.decode().split()]
+        code, out = await self._exec("git", "-C", str(repo.path), "bundle", "create", "-q",
+                                     str(folder / "in/repo.bundle"), *refs)
+        if code:
+            raise RuntimeError(f"could not copy the repo: {out.decode(errors='replace')[-500:]}")
+        code, out = await self._docker(
+            "run", "-d", "--name", self._name(job["id"]), "--network", self.c.network,
+            *self._limits(), "--log-opt", "max-size=1m",
+            "-e", f"JOB_ID={job['id']}", "-e", f"AGENT_TIMEOUT={job['timeout_s']}",
+            "-v", f"{folder}/in:/in:ro", "-v", f"{folder}/out:/out", self.c.image)
+        if code:
+            raise RuntimeError(f"could not start the sandbox: {out.decode(errors='replace')[-500:]}")
+
+    async def _verify(self, job):
+        """Re-tests the result in clean, offline sandboxes. The agent's word is not enough."""
+        job_id, folder, started = job["id"], self.folder(job), time.time()
+        repo = self.c.repos.get(job["repo"])
+        if not repo:
+            raise RuntimeError(f"repo '{job['repo']}' is no longer in config.toml")
+        code, out, _ = await self._check(job, folder, EXPORT, {"TESTS": repo.tests_path}, PATCH_LIMIT, tail=False)
+        if code:
+            return self._finish(job_id, "failed", detail="the agent's commits could not be read")
+        numstat, _, patch = out.partition(SEPARATOR)
+        (folder / "changes.patch").write_bytes(patch)
+        rows = [r.split("\t", 2) for r in numstat.decode(errors="replace").splitlines() if r.count("\t") >= 2]
+        if not rows:
+            return self._finish(job_id, "no_changes", detail="the commits contain no changes")
+
+        warnings, files = [], [r[2].strip('"') for r in rows]
+        prefix = repo.tests_path.rstrip("/")
+        touched_tests = bool(prefix) and any(f == prefix or f.startswith(prefix + "/") for f in files)
+        if numstat.startswith(b"EDITED_TEST "):
+            warnings.append("The agent edited existing tests. The originals were used for checking.")
+        if odd := [f for f in files if f.rsplit("/", 1)[-1] in TEST_SETTINGS and not (prefix and f.startswith(prefix + "/"))]:
+            warnings.append(f"The agent changed files that can affect how tests run: {', '.join(odd[:5])}")
+        if len(patch) >= PATCH_LIMIT - len(numstat) - len(SEPARATOR):
+            warnings.append("The diff is too large to show in full.")
+        self.store.update(job_id, warnings=warnings, files_changed=len(rows),
+                          lines_added=sum(int(r[0]) for r in rows if r[0].isdigit()),
+                          lines_removed=sum(int(r[1]) for r in rows if r[1].isdigit()))
+
+        code, out, timed_out = await self._check(
+            job, folder, VERIFY, {"TESTS": repo.tests_path, "TEST_CMD": repo.test_command}, 100_000, tail=True)
+        (folder / "tests.log").write_bytes(out)
+        if touched_tests and not code:
+            own_code, own_out, _ = await self._check(
+                job, folder, VERIFY_OWN, {"TEST_CMD": repo.test_command}, 100_000, tail=True)
+            (folder / "tests.log").write_bytes(out + b"\n== with the agent's own tests ==\n" + own_out)
+            if own_code:
+                warnings.append("The original tests pass, but the agent's own tests fail.")
+                self.store.update(job_id, warnings=warnings)
+        detail = None
+        if timed_out:
+            detail = f"the tests did not finish within {VERIFY_TIMEOUT_S} seconds"
+        elif code:
+            detail = f"tests exited with code {code}: " + out.decode(errors="replace").strip()[-600:]
+        self._finish(job_id, "tests_failed" if detail else "succeeded", detail=detail,
+                     verify_seconds=round(time.time() - started, 1))
+
+    async def _check(self, job, folder, script, env, limit, tail):
+        """Runs a script against the result. Returns (exit code, output, timed out)."""
+        name = self._name(job["id"]) + "-check"
+        await self._docker("rm", "-f", name)
+        env = {"BRANCH": f"agent/{job['id']}", **env}
+        proc = await asyncio.create_subprocess_exec(
+            "docker", "run", "--rm", "--name", name, "--network", "none", *self._limits(),
+            "--log-driver", "none", *[a for k, v in env.items() for a in ("-e", f"{k}={v}")],
+            "-v", f"{folder}/in:/in:ro", "-v", f"{folder}/out:/out:ro",
+            "--entrypoint", "bash", self.c.image, "-c", script,
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+        kept = bytearray()
+
+        async def read():  # keep only `limit` bytes, however much is printed
+            while chunk := await proc.stdout.read(65536):
+                if tail:
+                    kept.extend(chunk)
+                    del kept[:-limit]
+                elif len(kept) < limit:
+                    kept.extend(chunk[:limit - len(kept)])
+            return await proc.wait()
+
+        reader, deadline = asyncio.create_task(read()), time.monotonic() + VERIFY_TIMEOUT_S
+        try:
+            while True:
+                done, _ = await asyncio.wait({reader}, timeout=1)
+                if done:
+                    return reader.result(), bytes(kept), False
+                if self.store.get(job["id"])["cancel_requested"]:
+                    raise Cancelled
+                if time.monotonic() > deadline:
+                    return -1, bytes(kept), True
+        finally:
+            if not reader.done():
+                await asyncio.shield(self._docker("rm", "-f", name))
+                reader.cancel()
+
+    # ---- docker ----
+
+    def _name(self, job_id):
+        return f"{self.c.instance}-job-{job_id}"
+
+    def _limits(self):
+        return ["--memory", self.c.memory, "--memory-swap", self.c.memory, "--cpus", str(self.c.cpus),
+                "--pids-limit", "512", "--ulimit", "fsize=1073741824", "--cap-drop", "ALL",
+                "--security-opt", "no-new-privileges", "--init"]
+
+    async def _inspect(self, job_id):
+        """(running, exit code, out of memory), or None if there is no such sandbox."""
+        code, out = await self._docker(
+            "inspect", "-f", "{{.State.Status}} {{.State.ExitCode}} {{.State.OOMKilled}}", self._name(job_id))
+        if code:
+            if b"no such" in out.lower():
+                return None
+            raise RuntimeError(f"docker is not responding: {out.decode(errors='replace')[-300:]}")
+        status, exit_code, oom = out.decode().split()[:3]
+        return status not in ("exited", "dead"), int(exit_code), oom == "true"
+
+    async def _remove(self, job_id):
+        await self._docker("rm", "-f", self._name(job_id))
+
+    async def _docker(self, *args):
+        return await self._exec("docker", *args)
+
+    @staticmethod
+    async def _exec(*args):
+        proc = await asyncio.create_subprocess_exec(
+            *args, stdin=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
+        out, _ = await proc.communicate()
+        return proc.returncode, out
