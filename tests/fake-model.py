@@ -1,6 +1,6 @@
 """Stands in for the model server, so the tests run without one: python tests/fake-model.py
 
-The scripted agent never asks a model anything. The dispatcher only checks that one is there.
+The scripted agent never asks a model anything. The tests only check that one is there.
 """
 import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -21,4 +21,5 @@ class Handler(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
-    ThreadingHTTPServer(("127.0.0.1", 8000), Handler).serve_forever()
+    # Sandboxes reach it through the model proxy, which does not come from 127.0.0.1.
+    ThreadingHTTPServer(("0.0.0.0", 8000), Handler).serve_forever()

@@ -29,6 +29,10 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 To ask for changes to a finished job, continue it: `./agentctl submit --follow ID "Also add a --json option"`.
 The agent keeps the conversation and its earlier work, including work that failed its tests or was cut off.
 
+If the tests fail, the agent gets their output and tries again, up to `max_repairs` times per request
+(2 by default, 0 turns this off). Each try is a job of its own, and only a result that passes becomes a
+pull request. `cancel` stops the whole request.
+
 Add your own repos in `config.toml`, then restart the dispatcher. Only committed code is
 used, and your repo is never changed: read the result with `agentctl diff ID`.
 
@@ -121,6 +125,7 @@ The check never gets this access, so tests that need a live website will fail th
 | `proxy/internet.py` | Optional access to websites, per job |
 | `dispatcher/chat.py` | Makes jobs available as a chat model |
 | `image/run-task.sh` | What happens inside a sandbox |
+| `image/instructions.md` | What every agent is told about how its work is checked |
 
 ## How a job ends
 | Status | Meaning |
@@ -145,6 +150,9 @@ The check never gets this access, so tests that need a live website will fail th
   name really points to, so even `"full"` cannot reach your home network or this machine.
 - **Result files are hostile input.** The agent could replace one with a link to a private
   file, so links and pipes are refused and sizes are capped.
+- **Repairs change nothing about the check.** The agent may try again, but the dispatcher still decides, with
+  the original tests. Each retry and its place in the queue are saved together with the failed result, so a crash
+  neither loses nor repeats one.
 - **Follow-ups are checked against the original code**, not the previous turn. Otherwise an agent could
   weaken a test in one turn and be judged by it in the next. This also means tests you edit yourself in an
   open pull request are put back for the check; merge them to `main` first if a follow-up needs them.
