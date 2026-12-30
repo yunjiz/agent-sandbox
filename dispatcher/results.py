@@ -82,7 +82,9 @@ def parse_events(raw: bytes) -> dict:
             elif kind == "tool_use":
                 state = part.get("state") or {}
                 given = state.get("input") or {}
-                what = state.get("title") or given.get("command") or given.get("filePath") or ""
+                what = next((given[k] for k in ("command", "filePath", "path", "pattern", "url") if given.get(k)),
+                            state.get("title") or "")
+                what = " ".join(str(what).replace("/workspace/repo/", "").split())
                 out["tool_calls"] += 1
                 out["progress"].append(f"[{part.get('tool', 'tool')}] {str(what)[:200]}")
             elif kind == "text" and part.get("text"):

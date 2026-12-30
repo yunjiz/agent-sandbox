@@ -3,16 +3,17 @@ import asyncio
 import logging
 import os
 import secrets
+import socket
 import sys
 import time
 from contextlib import asynccontextmanager
 
 import uvicorn
-from fastapi import Depends, FastAPI, Header, HTTPException, Query, Response
-from fastapi.responses import PlainTextResponse
+from fastapi import Body, Depends, FastAPI, Header, HTTPException, Query, Request, Response
+from fastapi.responses import PlainTextResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
-from . import config, results
+from . import chat, config, results
 from .engine import Engine
 from .store import FINISHED, Conflict
 
@@ -39,12 +40,19 @@ def create_app(cfg):
     async def lifespan(_):
         state["engine"] = Engine(cfg)
         state["token"] = load_token(cfg.data_dir / "token")
+        # The chat app gets its own key, which only works for /v1.
+        state["chat_key"] = load_token(cfg.data_dir / "chat-key") if cfg.chat_host else secrets.token_hex(32)
         await state["engine"].start()
         yield
         await state["engine"].stop()
 
-    async def signed_in(authorization: str = Header("")):
-        if not secrets.compare_digest(authorization.encode(), f"Bearer {state['token']}".encode()):
+    async def signed_in(request: Request, authorization: str = Header("")):
+        for_chat = request.url.path.startswith("/v1/")
+        came_in_on = (request.scope.get("server") or ("", 0))[1]
+        if cfg.chat_host and came_in_on == cfg.chat_port and not for_chat:
+            raise HTTPException(404)
+        key = state["chat_key"] if for_chat else state["token"]
+        if not secrets.compare_digest(authorization.encode(), f"Bearer {key}".encode()):
             raise HTTPException(401, "missing or wrong token")
 
     # The interactive docs pages are off because they would not require the token.
@@ -114,6 +122,19 @@ def create_app(cfg):
         await state["engine"].publish(job, passed=job["status"] == "succeeded")
         return find(job_id)
 
+    @app.get("/v1/models")
+    async def models():
+        return {"object": "list", "data": [
+            {"id": chat.MODEL, "object": "model", "created": 0, "owned_by": "agent-sandbox"}]}
+
+    @app.post("/v1/chat/completions")
+    async def completions(body: dict = Body()):
+        messages = [m for m in body.get("messages") or [] if isinstance(m, dict)]
+        if not body.get("stream"):
+            return chat.as_message(chat.background_reply(chat.text_of(messages[-1]) if messages else ""))
+        pieces = chat.Chat(cfg, state["engine"]).reply(messages)
+        return StreamingResponse(chat.as_stream(pieces), media_type="text/event-stream")
+
     @app.get("/jobs/{job_id}/progress")
     async def progress(job_id: str):
         path = state["engine"].folder(find(job_id)) / "out/events.jsonl"
@@ -142,8 +163,23 @@ def create_app(cfg):
     return app
 
 
+def listen(host, port):
+    s = socket.socket()
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    # Docker's address may not exist yet when this starts at boot.
+    s.setsockopt(socket.IPPROTO_IP, 15, 1)  # IP_FREEBIND
+    try:
+        s.bind((host, port))
+    except OSError as e:
+        raise SystemExit(f"cannot use {host}:{port}: {e.strerror}. Is another dispatcher running?") from None
+    return s
+
+
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     settings = config.load(sys.argv[1] if len(sys.argv) > 1 else "config.toml")
-    uvicorn.run(create_app(settings), host=settings.host, port=settings.port, access_log=False,
-                timeout_graceful_shutdown=3)
+    listeners = [listen(settings.host, settings.port)]
+    if settings.chat_host:
+        listeners.append(listen(settings.chat_host, settings.chat_port))
+    server = uvicorn.Server(uvicorn.Config(create_app(settings), access_log=False, timeout_graceful_shutdown=3))
+    asyncio.run(server.serve(sockets=listeners))

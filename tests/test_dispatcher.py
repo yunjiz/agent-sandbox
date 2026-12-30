@@ -288,7 +288,11 @@ def test_api_rules(server):
     assert code("/jobs", {"repo": "demo", "task": "other", "idempotency_key": "k"}) == 409
     assert len(server.call("/jobs")) == 1
     assert oct(os.stat(server.folder / "data/token").st_mode)[-3:] == "600"
-    second = subprocess.run([sys.executable, "-m", "dispatcher", str(server.folder / "config.toml")],
-                            cwd=ROOT, capture_output=True, text=True, timeout=20)
-    assert second.returncode and "another dispatcher" in second.stderr
+    # A second dispatcher is refused, on the same port or on another one with the same data.
+    other = server.folder / "other.toml"
+    other.write_text((server.folder / "config.toml").read_text().replace(f"port = {server.port}", "port = 0"))
+    for path in (server.folder / "config.toml", other):
+        second = subprocess.run([sys.executable, "-m", "dispatcher", str(path)],
+                                cwd=ROOT, capture_output=True, text=True, timeout=20)
+        assert second.returncode and "another dispatcher" in second.stderr
     server.wait(first)

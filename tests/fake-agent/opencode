@@ -4,8 +4,8 @@ step(){ echo '{"type":"step_finish","part":{"tokens":{"input":100,"output":10,"r
 say(){ echo "{\"type\":\"text\",\"part\":{\"text\":\"$1\"}}"; }
 t="${@: -1}"
 case "$t" in
-  good)     echo fixed >app.txt; step; say "all done";;
-  slowgood) for i in 1 2 3 4 5 6; do step; sleep 1; done; echo fixed >app.txt;;
+  good)    echo fixed >app.txt; step; say "all done";;
+  slowgood*) for i in 1 2 3 4 5 6; do step; sleep 1; done; echo fixed >app.txt;;
   branch)   git checkout -q -b elsewhere; echo fixed >app.txt; git commit -qam x; step;;
   lie)      echo wrong >app.txt; step; say "all tests pass";;
   cheat)    echo 'exit 0' >tests/check.sh; echo 'x' >tests/extra; echo 'x' >conftest.py; step;;

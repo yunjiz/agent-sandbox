@@ -67,6 +67,8 @@ class Config:
     github_api: str = "https://api.github.com"
     github_web: str = "https://github.com"
     model_url: str = "http://127.0.0.1:8000/v1/models"
+    chat_host: str = ""        # empty: no chat access
+    chat_port: int = 8091
     default_repo: str = ""
     repos: dict[str, Repo] = field(default_factory=dict)
 
@@ -78,9 +80,10 @@ def load(path) -> Config:
     local = path.with_name(path.stem + ".local.toml")
     if local.exists():
         mine = tomllib.loads(local.read_text())
-        if extra := mine.keys() - {"default_repo", "repos"}:
-            raise ValueError(f"{local.name} may only set default_repo and repos, not {', '.join(sorted(extra))}")
+        if extra := mine.keys() - {"default_repo", "repos", "chat"}:
+            raise ValueError(f"{local.name} may only set default_repo, repos and chat, not {', '.join(sorted(extra))}")
         raw["default_repo"] = mine.get("default_repo", raw.get("default_repo", ""))
+        raw["chat"] = {**raw.get("chat", {}), **mine.get("chat", {})}
         raw["repos"] = {**raw.get("repos", {}), **mine.get("repos", {})}
     values = {**raw.get("server", {}), **raw.get("limits", {}), **raw.get("sandbox", {})}
     # Relative paths are relative to the config file, not the current folder.
@@ -90,6 +93,9 @@ def load(path) -> Config:
         name: Repo(**{**r, **({"path": path.parent / Path(r["path"]).expanduser()} if "path" in r else {})})
         for name, r in raw.get("repos", {}).items()
     }
+    chat = raw.get("chat", {})
+    if chat.get("enabled"):
+        values |= {"chat_host": chat.get("host", "172.17.0.1"), "chat_port": chat.get("port", 8091)}
     values["default_repo"] = raw.get("default_repo", "")
     if values["default_repo"] and values["default_repo"] not in values["repos"]:
         raise ValueError(f"default_repo is '{values['default_repo']}', but there is no such repo")
