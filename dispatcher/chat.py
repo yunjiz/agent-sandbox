@@ -1,7 +1,7 @@
 """Lets a chat app such as Open WebUI send jobs, by looking like an OpenAI-style model.
 
-The first message in a chat starts a job and the reply shows its progress. Closing the chat
-does not stop the job. Everything the agent wrote is shown inside code, never as formatting:
+The first message in a chat starts a job and the reply shows its progress. Later messages
+continue it, with the same conversation and pull request. Closing the chat does not stop the job. Everything the agent wrote is shown inside code, never as formatting:
 a chat app would otherwise load an image the agent links to, which could leak code.
 """
 import asyncio
@@ -17,6 +17,8 @@ from .store import ACTIVE, FINISHED
 MODEL = "coding-agent"
 JOB_ID = r"\d{8}-\d{6}-[0-9a-f]{6}"
 COMMAND = re.compile(rf"/?(help|list|status|diff|log|cancel|pr)(?:\s+`?({JOB_ID})`?)?[.!?]?", re.I)
+# Not worth starting a job for.
+POLITE = re.compile(r"(ok(ay)?|thanks?|thank you|great|nice|cool|perfect|awesome|lgtm|hi|hello|merged|so much|very much|a lot|it|done|[\s,.!👍🙏])+", re.I)
 KEEPALIVE_S = 15
 DIFF_LIMIT = 30_000
 
@@ -24,16 +26,18 @@ HELP = """Describe a coding task and I'll start a job for it. For example:
 
 > Create a Python project called wordfreq that prints the most common words in a text file.
 
-Each chat follows one job. In that chat you can send:
+When it has finished, reply in the same chat to ask for changes. The agent remembers the
+conversation, and an open pull request is updated. You can also send:
 - `status`: progress or the result
 - `diff`: the changes
 - `log`: errors and test output
 - `cancel`: stop the job
 - `pr`: open a missing pull request
-- `/new <task>`: start another job
+- `/new <task>`: start something unrelated
 - `/repo <name> <task>`: start a job in a specific repo
 - `list`: recent jobs
 """
+NOT_DONE = {False: "No pull request", True: "The pull request was not updated"}
 ICONS = {"succeeded": "✅", "tests_failed": "❌", "no_changes": "➖", "cancelled": "🛑"}
 
 
@@ -83,22 +87,28 @@ class Chat:
             fresh, task = True, m[1]
         elif m := re.match(r"/repo\s+(\S+)\s+(.+)", text, re.S):
             fresh, repo, task = True, m[1], m[2]
+        parent = None if fresh else current["id"]
         if not fresh:
-            yield (f"This chat belongs to job `{current['id']}` ({current['status']}), and I can't change a job "
-                   "after it starts yet. Nothing new was started.\n\nSend `status` or `diff` to see it, or "
-                   "`/new <task>` to start another job. A new job starts from the code on the main branch, so "
-                   "merge the earlier pull request first if you want to build on it.")
+            repo = current["repo"]
+        # Sending the same message twice follows the first job instead of starting another.
+        same = next((j for j in self.store.list(limit=100) if (j["repo"], j["task"], j["parent_id"]) == (repo, task, parent)
+                     and j["status"] in ("queued", *ACTIVE)), None)
+        if same:
+            async for piece in self._status(same):
+                yield piece
+        elif not fresh and (busy := self.engine.working_on(current["thread_id"])):
+            yield (f"I'm still working on job `{busy['id']}`, so nothing new was started. Send this again when it has "
+                   "finished, or send `cancel` first. `status` shows its progress.")
+        elif not fresh and (not task or POLITE.fullmatch(task)):
+            yield "Nothing was started. Reply with a change you would like, or `/new <task>` for something unrelated."
         elif repo not in self.c.repos:
             yield f"There is no repo called {fence_inline(repo)}. Choose one of: {', '.join(f'`{r}`' for r in self.c.repos)}."
-        elif len(task.split()) < 4:
+        elif fresh and len(task.split()) < 4:
             yield HELP
         elif len(task) > 50_000:
             yield "That task is too long. Please keep it under 50,000 characters."
         else:
-            # Sending the same message twice follows the first job instead of starting another.
-            same = [j for j in self.store.list(limit=100)
-                    if (j["repo"], j["task"]) == (repo, task) and j["status"] in ("queued", *ACTIVE)]
-            job = same[0] if same else self.engine.submit(repo, task, self.c.timeout_s, None)[0]
+            job = self.engine.submit(repo, task, self.c.timeout_s, None, parent)[0]
             async for piece in self._status(job):
                 yield piece
 
@@ -118,14 +128,14 @@ class Chat:
     async def _status(self, job):
         """Follows a job until it ends."""
         job_id, shown, last, quiet = job["id"], 0, None, time.monotonic()
-        yield f"Job `{job_id}` in **{job['repo']}**\n\n"
+        yield f"Job `{job_id}` in **{job['repo']}**" + (f", continuing `{job['parent_id']}`" if job["parent_id"] else "") + "\n\n"
         while True:
             job = self.store.get(job_id)
             new = ""
             if job["status"] != last:
                 last = job["status"]
                 new += {"queued": "- Waiting to start\n", "running": "- Working\n", "verifying": "- Checking the result in a clean sandbox\n",
-                        "publishing": "- Opening a pull request\n"}.get(last, "")
+                        "publishing": f"- {'Updating the' if job['pr_branch'] else 'Opening a'} pull request\n"}.get(last, "")
                 if last == "queued" and self.engine.waiting_reason:
                     new += f"- On hold: {fence_inline(self.engine.waiting_reason)}\n"
             if job["status"] != "queued":
@@ -147,9 +157,13 @@ class Chat:
         if job["pr_url"]:
             parts.append(f"**[Review the pull request]({job['pr_url']})**")
         elif job["pr_error"]:
-            parts.append(f"No pull request: {fence_inline(job['pr_error'])}\n\nSend `pr` to try again.")
+            parts.append(f"{NOT_DONE[bool(job['pr_branch'])]}: {fence_inline(job['pr_error'])}\n\nSend `pr` to try again.")
+        elif job["pr_branch"]:
+            parts.append(f"Pull request {job['pr_number']} was not changed." + (
+                " Reply to have this fixed, or send `pr` to add it anyway." if job["status"] == "tests_failed" else ""))
         if job["files_changed"]:
-            parts.append(f"{job['files_changed']} file(s) changed, +{job['lines_added']} -{job['lines_removed']}. "
+            parts.append(f"{job['files_changed']} file(s) changed{' in total' if job['parent_id'] else ''}, "
+                         f"+{job['lines_added']} -{job['lines_removed']}. "
                          "Send `diff` to see them.")
         parts += [f"⚠️ {fence_inline(w)}" for w in job["warnings"]]
         if job["detail"]:
@@ -187,7 +201,7 @@ class Chat:
             await self.engine.publish(job, passed=job["status"] == "succeeded")
             job = self.store.get(job["id"])
         yield (f"**[Review the pull request]({job['pr_url']})**" if job["pr_url"]
-               else f"No pull request: {fence_inline(job['pr_error'] or 'unknown error')}")
+               else f"{NOT_DONE[bool(job['pr_branch'])]}: {fence_inline(job['pr_error'] or 'unknown error')}")
 
 
 async def as_stream(pieces):

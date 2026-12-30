@@ -1,13 +1,14 @@
 """Linked jobs: the database, and conversations that continue in a new sandbox."""
 import json
 import os
+import shutil
 import signal
 import sqlite3
 import urllib.error
 
 import pytest
 
-from test_dispatcher import limits, server  # noqa: F401 (server is a fixture)
+from test_dispatcher import server  # noqa: F401 (server is a fixture)
 
 from dispatcher import results
 from dispatcher.store import Conflict, Store
@@ -52,12 +53,8 @@ def test_threads(tmp_path):
             store.add("demo", "b", 9, **wrong)
 
 
-def follow(server, parent, task, kind="code"):
-    """Adds a follow-up straight to the queue, because the API does not offer them yet."""
-    store = Store(server.folder / "data/jobs.db")
-    job = store.add("demo", task, 60, parent_id=parent, kind=kind)[0]
-    store.db.close()
-    return server.wait(job["id"])
+def follow(server, parent, task, **kw):
+    return server.wait(server.submit(task, parent_id=parent, **kw))
 
 
 def out(server, job):
@@ -72,8 +69,8 @@ def test_a_conversation_continues_in_a_new_sandbox(server):
     assert "good,recall args:" in second["summary"] and "-s ses_fake1" in second["summary"]
     server.stop(signal.SIGKILL)
     server.start()
-    third = follow(server, second["id"], "recall", kind="plan")
-    assert "good,recall,recall args:" in third["summary"] and "--agent plan" in third["summary"], third
+    third = follow(server, second["id"], "recall")
+    assert "good,recall,recall args:" in third["summary"], third
     # A new job knows nothing about the others.
     alone = server.wait(server.submit("recall"))
     assert alone["summary"].startswith("recall args:") and "ses_" not in alone["summary"]
@@ -119,13 +116,72 @@ def test_unsafe_sessions_are_not_copied(tmp_path, monkeypatch):
     assert results.copy_session(source, target) and (target / "session-id").read_text() == "ses_abc\n"
 
 
-def test_the_api_does_not_accept_follow_ups_yet(server):
-    def code(parent):
+def progress(server, job):
+    return "\n".join(server.call(f"/jobs/{job['id']}/progress")["progress"])
+
+
+def test_follow_ups_build_on_earlier_work(server):
+    first = server.wait(server.submit("good"))
+    second = follow(server, first["id"], "more please")
+    assert (second["status"], second["files_changed"], second["base_commit"]) == ("succeeded", 2, first["base_commit"]), second
+    # Without the conversation, the agent gets a summary instead.
+    (out(server, second) / "session.json").unlink()
+    third = follow(server, second["id"], "recall")
+    assert third["summary"].startswith("recall args:") and "Request: more please" in progress(server, third)
+    assert third["files_changed"] == 3
+    # A question changes nothing, and the work before it is not lost.
+    asked = follow(server, third["id"], "nothing")
+    assert asked["status"] == "no_changes"
+    last = follow(server, asked["id"], "more again")
+    assert "+more please\n+more again" in server.call(f"/jobs/{last['id']}/diff")
+    assert (server.folder / "repo/app.txt").read_text() == "broken\n" and not (server.folder / "repo/b.txt").exists()
+
+
+def test_a_weakened_test_is_still_caught_later(server):
+    first = server.wait(server.submit("cheat"))
+    assert first["status"] == "tests_failed"
+    second = follow(server, first["id"], "more")
+    assert second["status"] == "tests_failed" and "edited existing tests" in second["warnings"][0], second
+    third = follow(server, second["id"], "good")
+    assert third["status"] == "succeeded" and "edited existing tests" in third["warnings"][0], "the originals pass now"
+    assert follow(server, third["id"], "undo")["status"] == "no_changes"
+
+
+def test_hostile_earlier_results(server):
+    first = server.wait(server.submit("forge"))
+    assert first["status"] == "failed"
+    job = follow(server, first["id"], "good")
+    assert (job["status"], job["files_changed"]) == ("succeeded", 1), job
+
+
+def test_unfinished_work_is_continued(server):
+    first = server.wait(server.submit("more then busy", timeout_s=10))
+    assert first["status"] == "timed_out"
+    job = follow(server, first["id"], "nothing")  # it was already complete, but had not been checked
+    assert job["status"] == "succeeded" and "+more then busy" in server.call(f"/jobs/{job['id']}/diff"), job
+
+
+def test_deleted_results_start_afresh(server):
+    first = server.wait(server.submit("good"))
+    shutil.rmtree(server.folder / f"data/jobs/{first['id']}")
+    job = follow(server, first["id"], "recall")
+    assert job["status"] == "succeeded" and "no longer available" in job["warnings"][0], job
+    assert "Request: good" in progress(server, job)
+
+
+def test_api_rules_for_follow_ups(server):
+    def code(parent, **kw):
         with pytest.raises(urllib.error.HTTPError) as e:
-            server.submit("good", parent_id=parent)
+            server.submit("good", parent_id=parent, **kw)
         return e.value.code
     first = server.submit("slowgood")
     assert (code("nope"), code(first)) == (404, 409)
     server.wait(first)
-    assert code(first) == 501
-    assert len(server.call("/jobs")) == 1
+    second = server.submit("slowgood", parent_id=first, idempotency_key="k")
+    assert server.submit("slowgood", parent_id=first, idempotency_key="k") == second
+    assert code(first) == 409, "one at a time in each thread"
+    assert code(first, idempotency_key="k") == 409
+    assert server.wait(second)["parent_id"] == first
+    job = server.call("/jobs", {"task": "nothing", "parent_id": second})
+    assert job["repo"] == "demo", "the repo is the parent's"
+    server.wait(job["id"])

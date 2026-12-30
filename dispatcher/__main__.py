@@ -83,19 +83,19 @@ def create_app(cfg):
 
     @app.post("/jobs", status_code=202)
     async def submit(new: NewJob, response: Response):
-        repo = new.repo or cfg.default_repo
+        parent = find(new.parent_id) if new.parent_id else None
+        repo = new.repo or (parent["repo"] if parent else cfg.default_repo)
         if repo not in cfg.repos:
             raise HTTPException(400, f"unknown repo '{repo}'; choose one of: {', '.join(cfg.repos) or '(none)'}")
-        if new.parent_id:
-            parent = find(new.parent_id)
+        repeated = new.idempotency_key and state["engine"].store.by_key(new.idempotency_key)
+        if parent and not repeated:
             if parent["repo"] != repo:
                 raise HTTPException(400, f"job {parent['id']} is in another repo: '{parent['repo']}'")
-            if parent["status"] not in FINISHED:
-                raise HTTPException(409, f"job {parent['id']} has not finished yet")
-            raise HTTPException(501, "follow-up jobs are not supported yet")
+            if busy := state["engine"].working_on(parent["thread_id"]):
+                raise HTTPException(409, f"job {busy['id']} has not finished yet")
         timeout = min(new.timeout_s or cfg.timeout_s, cfg.timeout_s)
         try:
-            job, created = state["engine"].submit(repo, new.task, timeout, new.idempotency_key)
+            job, created = state["engine"].submit(repo, new.task, timeout, new.idempotency_key, new.parent_id)
         except Conflict as e:
             raise HTTPException(409, str(e))
         if not created:

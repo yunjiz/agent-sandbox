@@ -5,6 +5,7 @@ import socket
 import time
 import urllib.error
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
@@ -56,9 +57,34 @@ def test_a_chat_runs_one_job(server):
     assert "+fixed" in say(server, "diff", history)
     assert "Succeeded" in say(server, "Status", history)
     assert "already finished" in say(server, "cancel", history)
-    assert "Nothing new was started" in say(server, "now make it blue instead please", history)
+    for polite in ("Thanks!", "ok, great 👍", "merged"):
+        assert "Nothing was started" in say(server, polite, history)
     assert job["id"] in say(server, "list")
     assert len(server.call("/jobs")) == 1
+
+
+def test_replies_continue_the_job(server):
+    task = "/new good"  # too short on its own, so use a longer one
+    assert "Describe a coding task" in say(server, task)
+    task = "slowgood but in many words"
+    answer = say(server, task)
+    history = [{"role": "user", "content": task}, {"role": "assistant", "content": answer}]
+    first = server.call("/jobs")[0]
+    second = say(server, "recall", history)
+    job = server.call("/jobs")[0]
+    assert job["parent_id"] == first["id"] and f"continuing `{first['id']}`" in second
+    assert "slowgood but in many words,recall args:" in second, "it remembers the conversation"
+    # While a reply is being worked on, the same one joins it and another one waits.
+    history += [{"role": "user", "content": "recall"}, {"role": "assistant", "content": second}]
+    with ThreadPoolExecutor() as pool:
+        a = pool.submit(say, server, "slowmore", history)
+        time.sleep(2)
+        b = pool.submit(say, server, "slowmore", history)
+        assert "still working on job" in say(server, "something else entirely now", history)
+        assert "in total" in a.result() and "in total" in b.result()
+    assert len(server.call("/jobs")) == 3
+    say(server, "/new nothing at all, but unrelated", history)
+    assert server.call("/jobs")[0]["parent_id"] is None
 
 
 def test_background_requests_never_start_jobs(server):

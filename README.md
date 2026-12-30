@@ -25,6 +25,9 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 ./agentctl submit durations "Fix the failing tests" --watch
 ./agentctl list | status ID | diff ID | log ID | cancel ID | stats | health
 ```
+To ask for changes to a finished job, continue it: `./agentctl submit --follow ID "Also add a --json option"`.
+The agent keeps the conversation and its earlier work, including work that failed its tests or was cut off.
+
 Add your own repos in `config.toml`, then restart the dispatcher. Only committed code is
 used, and your repo is never changed: read the result with `agentctl diff ID`.
 
@@ -43,6 +46,11 @@ test_command = "npm test"
 Each job starts from the newest code on GitHub. Work that passes the tests becomes a pull
 request; if anything looks doubtful, such as edited tests, it is opened as a draft. For work that
 failed the tests, or after an error, `./agentctl pr ID` opens one. Nothing is merged for you.
+
+A follow-up adds one commit and a comment to the open pull request, and keeps any commits you
+pushed to it. If its result is doubtful, the pull request becomes a draft until you mark it ready. After
+a merge or close, a follow-up starts from the newest code and opens a new pull request. If its
+tests fail, the pull request is left alone, and the next follow-up continues from the failed attempt.
 
 The task and the agent's summary are shown in the pull request, so on a public repo anyone can read them.
 
@@ -81,7 +89,7 @@ In Open WebUI, go to Admin Panel > Settings > Connections and add an OpenAI-comp
 - URL: `http://host.docker.internal:8091/v1`
 - Key: the contents of `data/chat-key`
 
-Then choose the `coding-agent` model and describe a task. Send `help` to see the other commands.
+Then choose the `coding-agent` model and describe a task. When it has finished, reply in the same chat to ask for changes. Send `help` to see the other commands.
 Closing the chat, or pressing stop, does not stop the job; send `cancel` for that.
 
 **Anyone who can use this model in Open WebUI can start jobs and open pull requests.** Keep the model
@@ -135,8 +143,12 @@ The check never gets this access, so tests that need a live website will fail th
   name really points to, so even `"full"` cannot reach your home network or this machine.
 - **Result files are hostile input.** The agent could replace one with a link to a private
   file, so links and pipes are refused and sizes are capped.
+- **Follow-ups are checked against the original code**, not the previous turn. Otherwise an agent could
+  weaken a test in one turn and be judged by it in the next. This also means tests you edit yourself in an
+  open pull request are put back for the check; merge them to `main` first if a follow-up needs them.
+- **Saved conversations are only read inside a sandbox.** The dispatcher just copies the file.
 - **The agent never sees the GitHub token.** The dispatcher pushes exactly the files that were tested,
-  as one commit on a new branch. It never forces a push, never touches `main`, and refuses changes
+  as one commit per job on a branch of its own. It never forces a push, never touches `main`, and refuses changes
   to `.github/`, because workflows run with the repo's secrets.
 - **Agent text is shown, not trusted.** In pull requests and chats it is shown as code, so it
   cannot mention people, close issues or load images.

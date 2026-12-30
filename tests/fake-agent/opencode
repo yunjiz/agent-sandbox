@@ -2,7 +2,8 @@
 # The last argument is the task; it selects how this fake agent behaves.
 step(){ echo '{"type":"step_finish","part":{"tokens":{"input":100,"output":10,"reasoning":1,"cache":{"read":5}}}}'; }
 say(){ echo "{\"type\":\"text\",\"part\":{\"text\":\"$1\"}}"; }
-t="${@: -1}"
+all="${@: -1}"
+t="${all##*New request:$'\n'}"  # a follow-up has some context in front
 memory=~/.fake-session  # the "conversation": every task so far, one per line
 case "$1 $2" in
   "session import") grep -q broken "$t" && exit 1; cp "$t" $memory; exit;;
@@ -13,6 +14,7 @@ echo "$t" >>$memory
 case "$t" in
   good)    echo fixed >app.txt; step; say "all done";;
   slowgood*) for i in 1 2 3 4 5 6; do step; sleep 1; done; echo fixed >app.txt;;
+  slowmore) for i in 1 2 3 4 5 6; do step; sleep 1; done; echo "$t" >>b.txt;;
   branch)   git checkout -q -b elsewhere; echo fixed >app.txt; git commit -qam x; step;;
   lie)      echo wrong >app.txt; step; say "all tests pass";;
   cheat)    echo 'exit 0' >tests/check.sh; echo 'x' >tests/extra; echo 'x' >conftest.py; step;;
@@ -25,7 +27,10 @@ case "$t" in
   project*) d=projects/new-one; mkdir -p $d/tests; touch $d/requirements.txt; echo "x = 1" >$d/app.py
             [ "$t" = "project untested" ] || echo "def test(): assert ${t#project }" >$d/tests/test_app.py; step;;
   loosen)   echo "exit 0" >check.sh; echo broken >projects/old/app.py; step;;
-  recall)   echo fixed >app.txt; step; say "$(paste -sd, $memory) args: ${*:1:$#-1}";;
+  recall)   echo fixed >app.txt; echo x >>recall.txt; step; say "$(tr '\n' ' ' <<<"$all")"; say "$(paste -sd, $memory) args: ${*:1:$#-1}";;
+  "more then busy") echo "$t" >>b.txt; echo fixed >app.txt; while :; do step; sleep 0.5; done;;
+  more*)    echo "$t" >>b.txt; step;;
+  undo)     git rm -rqf .; git checkout -q origin/HEAD -- .; step;;
   broken*)  echo fixed >app.txt; step;;
   nothing)  step; say "nothing to do";;
   crash)    echo "model exploded" >&2; exit 3;;
