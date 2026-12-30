@@ -1,13 +1,16 @@
 """Checks the package mirrors from inside a sandbox. Needs ./setup.sh and internet access."""
+import os
 import subprocess
 
 import pytest
+
+IMAGE = os.environ.get("TEST_IMAGE", "agent-sandbox:latest")
 
 
 def sandbox(script, network="agent-check-net"):
     return subprocess.run(
         ["docker", "run", "--rm", "--network", network, "--memory", "1g", "--cap-drop", "ALL",
-         "--entrypoint", "bash", "agent-sandbox:latest", "-c", script],
+         "--entrypoint", "bash", IMAGE, "-c", script],
         capture_output=True, text=True, timeout=90).stdout.strip()
 
 

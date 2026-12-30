@@ -1,6 +1,7 @@
 """End-to-end tests: a real dispatcher and real containers, with a scripted agent.
 
 Run: docker build -t agent-sandbox:fake tests/fake-agent && .venv/bin/pytest -n 6 tests
+To test from another folder or with another image, see "Tests" in the README.
 """
 import json
 import os
@@ -17,6 +18,9 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
+IMAGE = os.environ.get("TEST_IMAGE", "agent-sandbox:fake")
+# Must be the folder that the running internet proxy uses.
+INTERNET_DIR = Path(os.environ.get("TEST_INTERNET_DIR", ROOT / "data/internet"))
 
 
 def sh(*args, **kw):
@@ -44,7 +48,7 @@ class Server:
         limits = {"max_running": 2, "memory": "256m", "cpus": 1, "min_free_memory_gb": 1, **limits}
         text = f'[server]\nport = {self.port}\n[limits]\n'
         text += "".join(f"{k} = {json.dumps(v)}\n" for k, v in limits.items())
-        text += (f'[sandbox]\ninstance = "{self.instance}"\nimage = "agent-sandbox:fake"\ninternet_dir = "{ROOT}/data/internet"\nmodel_url = "{model_url}"\n'
+        text += (f'[sandbox]\ninstance = "{self.instance}"\nimage = "{IMAGE}"\ninternet_dir = "{INTERNET_DIR}"\nmodel_url = "{model_url}"\n'
                  f'{sandbox}\n[repos.demo]\n{source}\ntest_command = {json.dumps(test_command)}\ntests_path = "tests"\n'
                  f'setup_command = {json.dumps(setup_command)}\n{repo}\n')
         (self.folder / "config.toml").write_text(text)
@@ -161,7 +165,7 @@ def test_allowed_sites(server):
     assert job["warnings"] == ["The agent tried sites that were blocked: example.org"]
     sites = server.call(f"/jobs/{job['id']}/sites")
     assert (sites["allowed"], sites["blocked"]) == ({"example.com": 1}, {"example.org": 1})
-    assert not list((ROOT / "data/internet").glob(f"*/{job['id']}*")), "access must end with the job"
+    assert not list(INTERNET_DIR.glob(f"*/{job['id']}*")), "access must end with the job"
 
 
 def test_no_internet_by_default(server):

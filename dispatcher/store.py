@@ -1,5 +1,10 @@
-"""The job queue: one SQLite table, so jobs survive restarts."""
+"""The job queue: one SQLite table, so jobs survive restarts.
+
+Jobs can be linked. A follow-up names the job before it (parent_id), and all jobs that
+grew out of the same first job share its id as their thread_id.
+"""
 import json
+import re
 import sqlite3
 import statistics
 import time
@@ -31,9 +36,23 @@ CREATE TABLE IF NOT EXISTS jobs (
 CREATE INDEX IF NOT EXISTS jobs_by_status ON jobs(status, created_at);
 """
 
+# Columns added since the first version, for databases that already exist.
+ADDED = {
+    "pr_url": "TEXT", "pr_error": "TEXT", "pr_number": "INTEGER",
+    "parent_id": "TEXT", "thread_id": "TEXT",
+    "kind": "TEXT NOT NULL DEFAULT 'code'",  # one of KINDS
+    "base_commit": "TEXT",                   # the commit the thread's first job started from
+}
+KINDS = ("code", "plan", "review")
+
 
 class Conflict(Exception):
     pass
+
+
+def pr_number(url):
+    found = re.search(r"/(\d+)$", url or "")
+    return int(found[1]) if found else None
 
 
 class Store:
@@ -42,11 +61,15 @@ class Store:
         self.db.row_factory = sqlite3.Row
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.executescript(SCHEMA)
-        # Columns added since the first version, for databases that already exist.
         have = {r["name"] for r in self.db.execute("PRAGMA table_info(jobs)")}
-        for column in ("pr_url", "pr_error"):
+        for column, kind in ADDED.items():
             if column not in have:
-                self.db.execute(f"ALTER TABLE jobs ADD COLUMN {column} TEXT")
+                self.db.execute(f"ALTER TABLE jobs ADD COLUMN {column} {kind}")
+        # Fill in jobs from before these columns existed.
+        self.db.execute("UPDATE jobs SET thread_id=id WHERE thread_id IS NULL")
+        for r in self.db.execute("SELECT id, pr_url FROM jobs WHERE pr_url IS NOT NULL AND pr_number IS NULL").fetchall():
+            self.update(r["id"], pr_number=pr_number(r["pr_url"]))
+        self.db.execute("CREATE INDEX IF NOT EXISTS jobs_by_thread ON jobs(thread_id, created_at)")
 
     @staticmethod
     def _dict(row):
@@ -57,18 +80,25 @@ class Store:
         job["cancel_requested"] = bool(job["cancel_requested"])
         return job
 
-    def add(self, repo, task, timeout_s, key=None):
+    def add(self, repo, task, timeout_s, key=None, parent_id=None, kind="code"):
         """Returns (job, created). A repeated key returns the first job instead."""
+        if kind not in KINDS:
+            raise ValueError(f"unknown kind of job: {kind}")
         if key:
             old = self._dict(self.db.execute("SELECT * FROM jobs WHERE idempotency_key=?", (key,)).fetchone())
             if old:
-                if (old["repo"], old["task"], old["timeout_s"]) != (repo, task, timeout_s):
+                if tuple(old[k] for k in ("repo", "task", "timeout_s", "parent_id", "kind")) != (
+                        repo, task, timeout_s, parent_id, kind):
                     raise Conflict("this idempotency key was already used for a different job")
                 return old, False
+        parent = self.get(parent_id) if parent_id else None
+        if parent_id and not parent:
+            raise ValueError(f"no such job: {parent_id}")
         job_id = time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6]
         self.db.execute(
-            "INSERT INTO jobs(id,repo,task,timeout_s,idempotency_key,status,created_at) VALUES(?,?,?,?,?,'queued',?)",
-            (job_id, repo, task, timeout_s, key, time.time()))
+            "INSERT INTO jobs(id,repo,task,timeout_s,idempotency_key,status,created_at,parent_id,thread_id,kind) "
+            "VALUES(?,?,?,?,?,'queued',?,?,?,?)",
+            (job_id, repo, task, timeout_s, key, time.time(), parent_id, parent["thread_id"] if parent else job_id, kind))
         return self.get(job_id), True
 
     def get(self, job_id):
@@ -77,6 +107,11 @@ class Store:
     def list(self, status=None, limit=50):
         where, args = ("WHERE status=?", [status]) if status else ("", [])
         rows = self.db.execute(f"SELECT * FROM jobs {where} ORDER BY created_at DESC LIMIT ?", (*args, limit))
+        return [self._dict(r) for r in rows]
+
+    def thread(self, thread_id):
+        """All jobs that grew out of the same first job, oldest first."""
+        rows = self.db.execute("SELECT * FROM jobs WHERE thread_id=? ORDER BY created_at, rowid", (thread_id,))
         return [self._dict(r) for r in rows]
 
     def next_queued(self):

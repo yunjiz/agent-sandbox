@@ -1,6 +1,8 @@
 #!/bin/bash
 # Runs INSIDE the sandbox: clone -> install packages -> agent -> commit -> export.
 # /in (read-only) holds repo.bundle and task.txt; /out receives the results.
+# To continue an earlier conversation, /in also holds session.json and session-id.
+# MODE is the kind of job: code (the default), plan or review.
 set -uo pipefail
 git config --global user.name  "sandbox-agent"
 git config --global user.email "agent@sandbox.invalid"
@@ -21,7 +23,16 @@ if [ -n "${SETUP_CMD:-}" ]; then
   fi
 fi
 
-timeout -k 10 "${AGENT_TIMEOUT:-1200}" opencode run --standalone --auto --format json \
+options=() session="" resumed=false
+[ "${MODE:-code}" = plan ] && options+=(--agent plan)
+if [ -f /in/session.json ] && [ -f /in/session-id ]; then
+  if timeout -k 5 60 opencode session import --standalone /in/session.json </dev/null >/out/session.log 2>&1; then
+    session=$(cat /in/session-id) resumed=true
+    options+=(-s "$session")
+  fi  # otherwise start a new conversation; result.json says so
+fi
+
+timeout -k 10 "${AGENT_TIMEOUT:-1200}" opencode run --standalone --auto --format json "${options[@]}" \
   "$(cat /in/task.txt)" </dev/null >/out/events.jsonl 2>/out/agent.log
 agent_exit=$?
 
@@ -33,6 +44,21 @@ git checkout -q -B "agent/$JOB_ID"
 commits=$(git rev-list --count "$base..HEAD")
 git diff "$base" HEAD >/out/changes.patch
 [ "$commits" -gt 0 ] && git bundle create -q /out/result.bundle "$base..agent/$JOB_ID"
-jq -n --argjson e "$agent_exit" --argjson c "$commits" --arg b "$base" \
-  '{agent_exit:$e, commits:$c, base:$b}' >/out/result.json
+
+# Save the conversation, so that a follow-up job can continue it. Failing here is not a problem.
+# The agent may have replaced files with pipes that never end, so check first and limit the time.
+if [ -z "$session" ] && [ -f /out/events.jsonl ]; then
+  session=$(timeout 10 jq -rR 'fromjson? | .sessionID? // empty' /out/events.jsonl 2>/dev/null | head -n 1)
+fi
+saved=$(mktemp)
+if [ -n "$session" ] &&
+   timeout -k 5 60 opencode session export --standalone "$session" </dev/null >"$saved" 2>/dev/null &&
+   [ -s "$saved" ] && [ "$(stat -c %s "$saved")" -le 20000000 ]; then
+  rm -rf /out/session-id
+  mv -fT "$saved" /out/session.json && echo "$session" >/out/session-id
+fi
+
+# Always last: the dispatcher takes this file to mean that everything above is complete.
+jq -n --argjson e "$agent_exit" --argjson c "$commits" --arg b "$base" --argjson r "$resumed" \
+  '{agent_exit:$e, commits:$c, base:$b, session_resumed:$r}' >/out/result.json
 exit "$agent_exit"
