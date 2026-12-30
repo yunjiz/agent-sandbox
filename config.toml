@@ -8,6 +8,7 @@ max_running = 2             # jobs at the same time
 memory = "4g"               # per sandbox
 cpus = 4
 timeout_s = 1800            # default agent time; a job may ask for less
+setup_timeout_s = 600       # time for a repo's setup_command, on top of the above
 stuck_s = 600               # stop a job that shows no activity for this long
 max_output_mb = 200         # stop a job that writes more than this to its results
 min_free_memory_gb = 6      # wait rather than start a job below this
@@ -18,12 +19,22 @@ keep_days = 30              # delete result files of finished jobs after this
 instance = "agent"          # prefix for container names
 image = "agent-sandbox:latest"
 network = "agent-net"
-proxy = "agent-llm-proxy"   # must be running before jobs start
+check_network = "agent-check-net"       # packages only; used when re-testing results
+proxy = "agent-llm-proxy"               # both proxies must be running before jobs start
+package_proxy = "agent-package-proxy"
 model_url = "http://127.0.0.1:8000/v1/models"
 
 # Only repos listed here can be used. tests_path is restored to the original
 # before checking a result, so an agent cannot pass by editing the tests.
+# setup_command is optional. It installs packages before the agent starts and again
+# before the result is checked, for example "npm ci" or "pip install -r requirements.txt".
 [repos.durations]
 path = "examples/durations"
 test_command = "python3 -m pytest -q -p no:cacheprovider"
 tests_path = "tests"
+
+[repos.slugs]
+path = "examples/slugs"
+setup_command = "npm ci"
+test_command = "npm test"
+tests_path = "test"

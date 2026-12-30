@@ -5,7 +5,8 @@ disposable container, and its result is re-tested before it counts as a success.
 
 ```
 agentctl / API -> dispatcher -> SQLite queue -> sandbox (OpenCode) -> model proxy -> vLLM
-                      '-> clean offline sandbox: original tests -> verdict
+                      |                                         '-> package proxy -> npm, PyPI
+                      '-> clean sandbox, no model: original tests -> verdict
 ```
 
 ## Requirements
@@ -15,7 +16,7 @@ and `config.toml`. Built and tested on an NVIDIA DGX Spark (ARM64).
 
 ## Use
 ```
-./setup.sh                                   # once: image, network, proxy, example repo
+./setup.sh                                   # once: image, network, proxies, example repos
 python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 .venv/bin/python -m dispatcher               # or ./install-service.sh for the background
 ./agentctl submit durations "Fix the failing tests" --watch
@@ -24,6 +25,9 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 Add your own repos in `config.toml`, then restart the dispatcher. Only committed code is
 used, and your repo is never changed: read the result with `agentctl diff ID`.
 
+If a repo needs packages, give it a `setup_command` such as `npm ci` or
+`pip install -r requirements.txt`. To see what was downloaded: `docker logs agent-package-proxy`.
+
 ## Code, in reading order
 | File | What it does |
 |---|---|
@@ -31,6 +35,7 @@ used, and your repo is never changed: read the result with `agentctl diff ID`.
 | `dispatcher/engine.py` | Schedules, runs, watches and checks jobs |
 | `dispatcher/results.py` | Reads the sandbox's files, which are never trusted |
 | `dispatcher/__main__.py` | The HTTP API |
+| `proxy/packages.conf` | Read-only npm and PyPI mirrors |
 | `image/run-task.sh` | What happens inside a sandbox |
 
 ## How a job ends
@@ -45,9 +50,12 @@ used, and your repo is never changed: read the result with `agentctl diff ID`.
 
 ## Design decisions
 - **The container is the safety boundary.** OpenCode approves its own actions, so the
-  sandbox has no internet, no host access, no secrets, and limits on memory, CPU and processes.
+  sandbox has no general internet, no host access, no secrets, and limits on memory, CPU and processes.
 - **The dispatcher decides success, not the agent.** Tests are restored to the originals and
   run in a second container. Code under test could still fool its own tests, so review the diff.
+- **Package mirrors, not an internet proxy.** Sandboxes can only download from npm and PyPI.
+  Uploads, query strings and credentials are dropped, so a tricked agent has little way to
+  leak code. npm also skips releases under 3 days old, as hijacked packages are often caught by then.
 - **Result files are hostile input.** The agent could replace one with a link to a private
   file, so links and pipes are refused and sizes are capped.
 - **Restarts do not lose work.** Sandboxes run apart from the dispatcher, which reconnects to
@@ -56,7 +64,9 @@ used, and your repo is never changed: read the result with `agentctl diff ID`.
 - **SQLite, not Redis:** one machine and two jobs at a time do not need another server.
 
 ## Known limits
-- Sandboxes cannot download packages; needed libraries must already be in the image.
+- Only npm and PyPI work. Packages that fetch extra files from elsewhere (GitHub, browser
+  downloads, apt) fail, as do lockfiles with direct file links, such as those from uv or Yarn 1.
+- Package names an agent requests are visible to npm and PyPI. pip has no minimum release age.
 - A job's disk use is only partly limited, and containers share the host's kernel.
 - Anyone who controls the dispatcher effectively controls this machine, because it uses Docker.
   Keep it on 127.0.0.1 and keep `data/token` private.

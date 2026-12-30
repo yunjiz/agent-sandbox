@@ -36,13 +36,18 @@ git diff --numstat --no-renames "$base" HEAD
 printf '\\n---PATCH---\\n'
 git diff --binary "$base" HEAD
 """
+SETUP = """if [ -n "$SETUP_CMD" ]; then
+  timeout -k 10 "$SETUP_TIMEOUT" bash -c "$SETUP_CMD" </dev/null >/tmp/setup.log 2>&1 || {
+    tail -c 3000 /tmp/setup.log; echo "SETUP FAILED"; exit 91; }
+fi
+"""
 VERIFY = LOAD_RESULT + """if [ -n "$TESTS" ]; then
   rm -rf -- "$TESTS"; git checkout -q "$base" -- "$TESTS"
 fi
-exec 2>&1; bash -c "$TEST_CMD"
+""" + SETUP + """exec 2>&1; bash -c "$TEST_CMD"
 """
 # The same tests plus whatever tests the agent wrote.
-VERIFY_OWN = LOAD_RESULT + """exec 2>&1; bash -c "$TEST_CMD"
+VERIFY_OWN = LOAD_RESULT + SETUP + """exec 2>&1; bash -c "$TEST_CMD"
 """
 
 
@@ -155,9 +160,10 @@ class Engine:
             free = next(int(l.split()[1]) for l in f if l.startswith("MemAvailable")) / 1024**2
         if free < self.c.min_free_memory_gb:
             return f"low memory: {free:.1f} GB available, {self.c.min_free_memory_gb} needed"
-        code, out = await self._docker("inspect", "-f", "{{.State.Running}}", self.c.proxy)
-        if code or out.strip() != b"true":
-            return f"the model proxy '{self.c.proxy}' is not running (run ./setup.sh)"
+        for proxy in (self.c.proxy, self.c.package_proxy):
+            code, out = await self._docker("inspect", "-f", "{{.State.Running}}", proxy)
+            if code or out.strip() != b"true":
+                return f"the proxy '{proxy}' is not running (run ./setup.sh)"
 
         def ask():
             with urllib.request.urlopen(self.c.model_url, timeout=5) as r:
@@ -213,7 +219,7 @@ class Engine:
         if not await self._inspect(job_id):
             await self._start_sandbox(job, folder)
 
-        deadline = job["started_at"] + job["timeout_s"] + GRACE_S
+        deadline = job["started_at"] + job["timeout_s"] + self.c.setup_timeout_s + GRACE_S
         seen, last_activity, ending = -1, time.monotonic(), None
         while True:
             state = await self._inspect(job_id)
@@ -243,6 +249,9 @@ class Engine:
                           **{k: seen[k] for k in ("summary", "steps", "tool_calls", "input_tokens", "output_tokens")})
         if ending:
             return ending
+        if exit_code == 91:
+            text = results.read_untrusted(folder / "out/setup.log", 1000, tail=True).decode(errors="replace")
+            return "failed", f"setup_command failed, so the agent was not started: {text.strip()}"
         if exit_code == 137 and not oom and not self._completed(job):
             return "failed", "the sandbox was killed from outside"
         if exit_code == 124 or exit_code == 137 and not oom:
@@ -274,12 +283,13 @@ class Engine:
             "run", "-d", "--name", self._name(job["id"]), "--network", self.c.network,
             *self._limits(), "--log-opt", "max-size=1m",
             "-e", f"JOB_ID={job['id']}", "-e", f"AGENT_TIMEOUT={job['timeout_s']}",
+            "-e", f"SETUP_CMD={repo.setup_command}", "-e", f"SETUP_TIMEOUT={self.c.setup_timeout_s}",
             "-v", f"{folder}/in:/in:ro", "-v", f"{folder}/out:/out", self.c.image)
         if code:
             raise RuntimeError(f"could not start the sandbox: {out.decode(errors='replace')[-500:]}")
 
     async def _verify(self, job):
-        """Re-tests the result in clean, offline sandboxes. The agent's word is not enough."""
+        """Re-tests the result in clean sandboxes. The agent's word is not enough."""
         job_id, folder, started = job["id"], self.folder(job), time.time()
         repo = self.c.repos.get(job["repo"])
         if not repo:
@@ -306,31 +316,34 @@ class Engine:
                           lines_added=sum(int(r[0]) for r in rows if r[0].isdigit()),
                           lines_removed=sum(int(r[1]) for r in rows if r[1].isdigit()))
 
-        code, out, timed_out = await self._check(
-            job, folder, VERIFY, {"TESTS": repo.tests_path, "TEST_CMD": repo.test_command}, 100_000, tail=True)
+        env = {"TESTS": repo.tests_path, "TEST_CMD": repo.test_command,
+               "SETUP_CMD": repo.setup_command, "SETUP_TIMEOUT": self.c.setup_timeout_s}
+        # Only repos that need packages get a network here, and it reaches nothing else.
+        net = self.c.check_network if repo.setup_command else "none"
+        code, out, timed_out = await self._check(job, folder, VERIFY, env, 100_000, tail=True, network=net)
         (folder / "tests.log").write_bytes(out)
         if touched_tests and not code:
             own_code, own_out, _ = await self._check(
-                job, folder, VERIFY_OWN, {"TEST_CMD": repo.test_command}, 100_000, tail=True)
+                job, folder, VERIFY_OWN, env, 100_000, tail=True, network=net)
             (folder / "tests.log").write_bytes(out + b"\n== with the agent's own tests ==\n" + own_out)
             if own_code:
                 warnings.append("The original tests pass, but the agent's own tests fail.")
                 self.store.update(job_id, warnings=warnings)
         detail = None
         if timed_out:
-            detail = f"the tests did not finish within {VERIFY_TIMEOUT_S} seconds"
+            detail = "the tests did not finish in time"
         elif code:
             detail = f"tests exited with code {code}: " + out.decode(errors="replace").strip()[-600:]
         self._finish(job_id, "tests_failed" if detail else "succeeded", detail=detail,
                      verify_seconds=round(time.time() - started, 1))
 
-    async def _check(self, job, folder, script, env, limit, tail):
+    async def _check(self, job, folder, script, env, limit, tail, network="none"):
         """Runs a script against the result. Returns (exit code, output, timed out)."""
         name = self._name(job["id"]) + "-check"
         await self._docker("rm", "-f", name)
         env = {"BRANCH": f"agent/{job['id']}", **env}
         proc = await asyncio.create_subprocess_exec(
-            "docker", "run", "--rm", "--name", name, "--network", "none", *self._limits(),
+            "docker", "run", "--rm", "--name", name, "--network", network, *self._limits(),
             "--log-driver", "none", *[a for k, v in env.items() for a in ("-e", f"{k}={v}")],
             "-v", f"{folder}/in:/in:ro", "-v", f"{folder}/out:/out:ro",
             "--entrypoint", "bash", self.c.image, "-c", script,
@@ -346,7 +359,8 @@ class Engine:
                     kept.extend(chunk[:limit - len(kept)])
             return await proc.wait()
 
-        reader, deadline = asyncio.create_task(read()), time.monotonic() + VERIFY_TIMEOUT_S
+        reader, deadline = asyncio.create_task(read()), time.monotonic() + VERIFY_TIMEOUT_S + (
+            self.c.setup_timeout_s if network != "none" else 0)
         try:
             while True:
                 done, _ = await asyncio.wait({reader}, timeout=1)
