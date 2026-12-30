@@ -1,0 +1,59 @@
+# Runs all tests with a scripted agent: no model, no GPU and no secrets.
+# Keep this on GitHub's own machines. On a public repo, a runner of your own would let
+# strangers' pull requests run code on your computer.
+name: Tests
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-24.04-arm # like the DGX Spark
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Dispatcher
+            tests: tests/test_dispatcher.py tests/test_monorepo.py
+          - name: Proxies
+            tests: tests/test_internet.py tests/test_packages.py
+          # Everything else, so a new test file cannot be forgotten.
+          - name: GitHub, chat and the rest
+            tests: >-
+              tests --ignore tests/test_dispatcher.py --ignore tests/test_monorepo.py
+              --ignore tests/test_internet.py --ignore tests/test_packages.py
+    steps:
+      # Actions are pinned to exact commits, because tags can be moved to other code.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements-dev.txt
+      - name: Set up the sandbox
+        run: |
+          docker version --format 'Docker {{.Server.Version}}'
+          ./get-opencode.sh "$RUNNER_TEMP/opencode"
+          OPENCODE_BIN="$RUNNER_TEMP/opencode" ./setup.sh
+          docker build -t agent-sandbox:fake tests/fake-agent
+      - name: Run the tests
+        run: |
+          python tests/fake-model.py &
+          python -m pytest -n 4 --basetemp="$RUNNER_TEMP/tests" ${{ matrix.tests }}
+      - name: Keep the server logs
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: logs-${{ strategy.job-index }}
+          path: ${{ runner.temp }}/tests/**/server.log
+          if-no-files-found: ignore
+          retention-days: 7

@@ -252,7 +252,7 @@ Planning began on December 29, 2026. The system was built on December 30 as a ba
 
 ## 13. Tests and results
 
-**105 automated tests** run in about a minute. Most start a real dispatcher and real containers, but replace the AI with a scripted agent that behaves badly on demand: it lies, cheats on tests, hangs, floods the disk, forges results or crashes. That makes failures repeatable, which a real model would not. GitHub is replaced by a stand-in.
+**105 automated tests** run in about a minute. Most start a real dispatcher and real containers, but replace the AI with a scripted agent that behaves badly on demand: it lies, cheats on tests, hangs, floods the disk, forges results or crashes. That makes failures repeatable, which a real model would not. GitHub is replaced by a stand-in. GitHub Actions runs all of them for every pull request, on GitHub's own machines and without any secrets.
 
 | Test file | Tests | Covers |
 |---|---|---|
@@ -284,7 +284,6 @@ The live queue holds nine finished jobs, all successful. Five more trial runs th
 ### Known limits
 
 - Tests that you edit yourself in an open pull request are put back when a follow-up is checked.
-- The tests run only on this machine; GitHub does not run them yet.
 - Packages that download files from other sites fail during setup, as do lockfiles with direct file links (`uv`, Yarn 1).
 - Tests that need a live website fail in the check, by design.
 - Disk use inside a container is only partly limited.
@@ -293,9 +292,8 @@ The live queue holds nine finished jobs, all successful. Five more trial runs th
 
 1. **Add a second login** in front of any chat page that is reachable from the internet.
 2. **Measure:** a fixed set of varied tasks, with success rate, time and tokens.
-3. **Run the tests on GitHub** for every pull request.
-4. **Stronger isolation,** such as gVisor or small virtual machines, before anyone else uses it.
-5. **Write a small agent loop** and compare it with OpenCode on the same tasks. This is the best way to learn what the agent itself does.
+3. **Stronger isolation,** such as gVisor or small virtual machines, before anyone else uses it.
+4. **Write a small agent loop** and compare it with OpenCode on the same tasks. This is the best way to learn what the agent itself does.
 
 ## 15. Operating guide
 

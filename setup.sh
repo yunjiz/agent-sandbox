@@ -3,7 +3,8 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 cp "${OPENCODE_BIN:-$HOME/.opencode/bin/opencode}" image/opencode
-docker build -t agent-sandbox:latest image
+[ "$(id -u)" -ge 1000 ] || { echo "run this as an ordinary user, not as root" >&2; exit 1; }
+docker build -t agent-sandbox:latest --build-arg AGENT_UID="$(id -u)" image
 # internal + isolated: no internet, and no route to the host itself.
 # agent-net reaches the model and packages; agent-check-net only packages.
 for net in agent-net agent-check-net; do
