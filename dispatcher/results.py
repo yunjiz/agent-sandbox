@@ -5,7 +5,10 @@ of your private files, a pipe that never ends, or enormous.
 """
 import json
 import os
+import re
 import stat
+
+SESSION_LIMIT = 20_000_000  # the same number is in image/run-task.sh
 
 
 def read_untrusted(path, limit=1_000_000, tail=False) -> bytes:
@@ -30,6 +33,20 @@ def copy_untrusted(source, target, limit) -> bool:
         return False
     with open(target, "wb") as f:
         f.write(data)
+    return True
+
+
+def copy_session(source, target) -> bool:
+    """Copies a saved conversation between two jobs' folders. Returns False if there is no usable one.
+
+    Its content is not read here: only OpenCode, inside the next sandbox, does that.
+    """
+    name = read_untrusted(source / "session-id", 200).decode(errors="replace").strip()
+    if not re.fullmatch(r"ses_[A-Za-z0-9]{1,100}", name):
+        return False
+    if not copy_untrusted(source / "session.json", target / "session.json", SESSION_LIMIT):
+        return False
+    (target / "session-id").write_text(name + "\n")
     return True
 
 

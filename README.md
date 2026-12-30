@@ -163,6 +163,16 @@ The check never gets this access, so tests that need a live website will fail th
 .venv/bin/pip install -r requirements-dev.txt
 docker build -t agent-sandbox:fake tests/fake-agent && .venv/bin/pytest -n 6
 ```
+To test a change without touching a running dispatcher, work in a separate git worktree and build
+images under other names. Do not run `setup.sh` there: it would point the shared proxies at that folder.
+```
+cp <main folder>/image/opencode image/
+docker build -t agent-sandbox:mine image
+docker build -t agent-sandbox:mine-fake --build-arg BASE=agent-sandbox:mine tests/fake-agent
+export TEST_INTERNET_DIR=<main folder>/data/internet   # the folder the running proxy uses
+TEST_IMAGE=agent-sandbox:mine-fake .venv/bin/pytest -n 4 --ignore tests/test_internet.py --ignore tests/test_packages.py
+TEST_IMAGE=agent-sandbox:mine .venv/bin/pytest -n 4 tests/test_internet.py tests/test_packages.py
+```
 
 ## License
 MIT, see [LICENSE](LICENSE).

@@ -23,6 +23,7 @@ class NewJob(BaseModel):
     task: str = Field(min_length=1, max_length=50_000)
     timeout_s: int | None = Field(None, ge=10)
     idempotency_key: str | None = Field(None, min_length=1, max_length=200)
+    parent_id: str | None = None
 
 
 def load_token(path):
@@ -85,6 +86,13 @@ def create_app(cfg):
         repo = new.repo or cfg.default_repo
         if repo not in cfg.repos:
             raise HTTPException(400, f"unknown repo '{repo}'; choose one of: {', '.join(cfg.repos) or '(none)'}")
+        if new.parent_id:
+            parent = find(new.parent_id)
+            if parent["repo"] != repo:
+                raise HTTPException(400, f"job {parent['id']} is in another repo: '{parent['repo']}'")
+            if parent["status"] not in FINISHED:
+                raise HTTPException(409, f"job {parent['id']} has not finished yet")
+            raise HTTPException(501, "follow-up jobs are not supported yet")
         timeout = min(new.timeout_s or cfg.timeout_s, cfg.timeout_s)
         try:
             job, created = state["engine"].submit(repo, new.task, timeout, new.idempotency_key)

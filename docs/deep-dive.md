@@ -67,7 +67,7 @@ The dispatcher is a normal process on the host, not a container. It has to start
 2. **Wait until ready.** A job starts only if a slot is free, at least 6 GB of memory is available, the proxies are running, the model answers and, for GitHub repos, a token exists. Otherwise it waits and says why.
 3. **Copy the code.** The repo is packed into a single git bundle file. For a GitHub repo, the newest code is fetched first, so unpublished local commits can never leak into a pull request.
 4. **Work.** Inside the sandbox, a short script clones the bundle, installs packages and runs OpenCode. The dispatcher checks on it every second.
-5. **Export.** The script commits anything left over and writes the new commits as another bundle. The container is then deleted.
+5. **Export.** The script commits anything left over and writes the new commits as another bundle. It also saves the agent's conversation, so that a later job can continue it. The container is then deleted.
 6. **Check.** Clean containers list the changes and run the tests (section 7).
 7. **Publish.** The dispatcher pushes one commit to a new branch and opens the pull request (section 8).
 
@@ -100,7 +100,7 @@ Every job gets a new container from the same image. These settings apply to agen
 | Largest file | 1 GB | Limits how fast a job can fill the disk. |
 | User and privileges | Not root, no Linux capabilities, no new privileges | Leaves little to work with for an escape attempt. |
 | Shared folders | `/in` read-only, `/out` writable | Your home folder, the repo itself and the Docker socket are never shared. |
-| Life span | One job | Nothing carries over from one task to the next. |
+| Life span | One job | Nothing carries over to unrelated tasks. A linked job can load the saved conversation, which only OpenCode inside its sandbox ever reads. |
 
 ### Why files from the sandbox are treated as hostile
 
@@ -222,6 +222,7 @@ Planning began on December 29, 2026. The system was built on December 30 as a ba
 | PR 3 | GitHub pull requests | 69 |
 | PR 4 | Default shared repo and new projects | 75 |
 | PR 5 | Chat access from Open WebUI | 80 |
+| PR 7 | Linked jobs and saved conversations, the groundwork for follow-ups | 88 |
 
 ### Problems found along the way
 
@@ -236,7 +237,7 @@ Planning began on December 29, 2026. The system was built on December 30 as a ba
 
 ## 13. Tests and results
 
-**80 automated tests** run in about 40 seconds. Most start a real dispatcher and real containers, but replace the AI with a scripted agent that behaves badly on demand: it lies, cheats on tests, hangs, floods the disk, forges results or crashes. That makes failures repeatable, which a real model would not. GitHub is replaced by a stand-in.
+**88 automated tests** run in about 40 seconds. Most start a real dispatcher and real containers, but replace the AI with a scripted agent that behaves badly on demand: it lies, cheats on tests, hangs, floods the disk, forges results or crashes. That makes failures repeatable, which a real model would not. GitHub is replaced by a stand-in.
 
 | Test file | Tests | Covers |
 |---|---|---|
@@ -245,6 +246,7 @@ Planning began on December 29, 2026. The system was built on December 30 as a ba
 | test_github.py | 15 | Pull requests, drafts, retries, blocked workflow changes |
 | test_monorepo.py | 6 | New projects, protected check script |
 | test_chat.py | 5 | One job per chat, hidden requests, separate keys |
+| test_threads.py | 8 | Older databases, linked jobs, continued conversations, unsafe session files |
 | test_packages.py | 5 | Installs work, and 14 ways around the mirror do not |
 
 ### Real jobs with Qwen4

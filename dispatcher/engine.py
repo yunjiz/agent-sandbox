@@ -17,10 +17,10 @@ from pathlib import Path
 
 from . import github, results
 from .config import Config
-from .store import Store
+from .store import Store, pr_number
 
 log = logging.getLogger("dispatcher")
-GRACE_S = 60          # extra time after the agent's own timeout to export its work
+GRACE_S = 180         # extra time around the agent's own timeout to load its session and export its work
 VERIFY_TIMEOUT_S = 600
 PATCH_LIMIT = 5_000_000
 SEPARATOR = b"\n---PATCH---\n"
@@ -126,8 +126,8 @@ class Engine:
 
     # ---- used by the API ----
 
-    def submit(self, repo, task, timeout_s, key):
-        job, created = self.store.add(repo, task, timeout_s, key)
+    def submit(self, repo, task, timeout_s, key, parent_id=None, kind="code"):
+        job, created = self.store.add(repo, task, timeout_s, key, parent_id, kind)
         self._wake.set()
         return job, created
 
@@ -308,6 +308,9 @@ class Engine:
         (folder / "in").mkdir(parents=True)
         (folder / "out").mkdir()
         (folder / "in/task.txt").write_text(job["task"])
+        # A follow-up continues the earlier conversation, if it was saved and is still there.
+        if parent := self.store.get(job["parent_id"]):
+            results.copy_session(self.folder(parent) / "out", folder / "in")
         # The sandbox gets a copy of the committed code, never the repo itself.
         if repo.github:
             base = await self.github.prepare(repo.github, repo.branch, folder / "in/repo.bundle")
@@ -319,11 +322,15 @@ class Engine:
                                          str(folder / "in/repo.bundle"), *refs)
             if code:
                 raise RuntimeError(f"could not copy the repo: {out.decode(errors='replace')[-500:]}")
+            _, heads = await self._exec("git", "bundle", "list-heads", str(folder / "in/repo.bundle"), "HEAD")
+            base = heads.decode().split()[0]
+        if not job["parent_id"]:
+            self.store.update(job["id"], base_commit=base)
         internet = self._open_internet(job["id"], repo) if repo.internet != "packages" else []
         code, out = await self._docker(
             "run", "-d", "--name", self._name(job["id"]), "--network", self.c.network,
             *self._limits(), "--log-opt", "max-size=1m",
-            "-e", f"JOB_ID={job['id']}", "-e", f"AGENT_TIMEOUT={job['timeout_s']}",
+            "-e", f"JOB_ID={job['id']}", "-e", f"MODE={job['kind']}", "-e", f"AGENT_TIMEOUT={job['timeout_s']}",
             "-e", f"SETUP_CMD={repo.setup_command}", "-e", f"SETUP_TIMEOUT={self.c.setup_timeout_s}", *internet,
             "-v", f"{folder}/in:/in:ro", "-v", f"{folder}/out:/out", self.c.image)
         if code:
@@ -433,7 +440,7 @@ class Engine:
             url = await self.github.publish(
                 repo.github, repo.branch, (folder / "base").read_text(), folder / "result.bundle", job,
                 github.describe(job, repo.test_command, passed), draft=not passed or bool(job["warnings"]))
-            self.store.update(job_id, pr_url=url, pr_error=None)
+            self.store.update(job_id, pr_url=url, pr_number=pr_number(url), pr_error=None)
         except Exception as e:
             log.warning("job %s: no pull request: %s", job_id, e)
             self.store.update(job_id, pr_error=str(e)[:1000])

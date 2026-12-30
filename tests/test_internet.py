@@ -4,6 +4,7 @@ Needs ./setup.sh and internet access.
 """
 import hashlib
 import json
+import os
 import subprocess
 import uuid
 from pathlib import Path
@@ -15,7 +16,8 @@ import internet
 
 from dispatcher.config import Repo
 
-STATE = ROOT / "data/internet"
+STATE = Path(os.environ.get("TEST_INTERNET_DIR", ROOT / "data/internet"))
+IMAGE = os.environ.get("TEST_IMAGE", "agent-sandbox:latest")
 
 
 @pytest.fixture
@@ -36,7 +38,7 @@ def access():
         out = subprocess.run(
             ["docker", "run", "--rm", "--network", network, "--memory", "1g", "--cap-drop", "ALL", *env,
              "-e", "NODE_USE_ENV_PROXY=1", "-e", "NO_PROXY=llm,npm-registry,pypi", "-e", "no_proxy=llm,npm-registry,pypi",
-             "--entrypoint", "bash", "agent-sandbox:latest", "-c", script],
+             "--entrypoint", "bash", IMAGE, "-c", script],
             capture_output=True, text=True, timeout=90).stdout.strip()
         log = STATE / "log" / f"{job}.jsonl"
         return out, log.read_text() if log.exists() else ""
