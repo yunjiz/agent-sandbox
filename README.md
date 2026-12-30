@@ -10,6 +10,8 @@ agentctl / Open WebUI -> dispatcher -> SQLite queue -> sandbox (OpenCode) -> mod
                       '-> clean sandbox, packages only: original tests -> verdict -> GitHub pull request (optional)
 ```
 
+For the architecture, workflow diagrams and design decisions, read the [deep dive](docs/deep-dive.md).
+
 ## Requirements
 Linux, Docker 28+, Python 3.12+, [OpenCode](https://opencode.ai), and a model called
 `qwen4-35b` served by vLLM on port 8000. For another model, edit `image/opencode.jsonc`
