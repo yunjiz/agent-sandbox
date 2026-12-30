@@ -22,12 +22,19 @@ network = "agent-net"
 check_network = "agent-check-net"       # packages only; used when re-testing results
 proxy = "agent-llm-proxy"               # both proxies must be running before jobs start
 package_proxy = "agent-package-proxy"
+internet_proxy = "agent-internet-proxy" # only needed by repos with more internet access
 model_url = "http://127.0.0.1:8000/v1/models"
 
 # Only repos listed here can be used. tests_path is restored to the original
 # before checking a result, so an agent cannot pass by editing the tests.
 # setup_command is optional. It installs packages before the agent starts and again
 # before the result is checked, for example "npm ci" or "pip install -r requirements.txt".
+#
+# internet is optional and applies only while the agent works, never to the check:
+#   "packages"   npm and PyPI downloads only (the default)
+#   "allowlist"  also the sites in allowed_sites, e.g. ["github.com", "*.github.com"]
+#   "full"       any public website. A tricked agent could upload the repo's code,
+#                so use this only for code that is already public.
 [repos.durations]
 path = "examples/durations"
 test_command = "python3 -m pytest -q -p no:cacheprovider"

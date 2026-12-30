@@ -6,7 +6,8 @@ disposable container, and its result is re-tested before it counts as a success.
 ```
 agentctl / API -> dispatcher -> SQLite queue -> sandbox (OpenCode) -> model proxy -> vLLM
                       |                                         '-> package proxy -> npm, PyPI
-                      '-> clean sandbox, no model: original tests -> verdict
+                      |                                         '-> internet proxy -> websites (optional)
+                      '-> clean sandbox, packages only: original tests -> verdict
 ```
 
 ## Requirements
@@ -28,6 +29,18 @@ used, and your repo is never changed: read the result with `agentctl diff ID`.
 If a repo needs packages, give it a `setup_command` such as `npm ci` or
 `pip install -r requirements.txt`. To see what was downloaded: `docker logs agent-package-proxy`.
 
+### Internet access
+Set `internet` for a repo in `config.toml`. `agentctl sites ID` lists the sites a job used or tried.
+
+| Level | The agent can reach | Use for |
+|---|---|---|
+| `"packages"` (default) | Downloads from npm and PyPI | Private code |
+| `"allowlist"` | Also the sites in `allowed_sites`, e.g. `["github.com", "*.github.com"]` | Specific downloads or docs |
+| `"full"` | Any public website | Code that is already public |
+
+A site that accepts uploads, such as GitHub, can be used to leak code even from an allowlist.
+The check never gets this access, so tests that need a live website will fail there.
+
 ## Code, in reading order
 | File | What it does |
 |---|---|
@@ -36,6 +49,7 @@ If a repo needs packages, give it a `setup_command` such as `npm ci` or
 | `dispatcher/results.py` | Reads the sandbox's files, which are never trusted |
 | `dispatcher/__main__.py` | The HTTP API |
 | `proxy/packages.conf` | Read-only npm and PyPI mirrors |
+| `proxy/internet.py` | Optional access to websites, per job |
 | `image/run-task.sh` | What happens inside a sandbox |
 
 ## How a job ends
@@ -50,12 +64,15 @@ If a repo needs packages, give it a `setup_command` such as `npm ci` or
 
 ## Design decisions
 - **The container is the safety boundary.** OpenCode approves its own actions, so the
-  sandbox has no general internet, no host access, no secrets, and limits on memory, CPU and processes.
+  sandbox has no general internet by default, no host access, no secrets, and limits on memory, CPU and processes.
 - **The dispatcher decides success, not the agent.** Tests are restored to the originals and
   run in a second container. Code under test could still fool its own tests, so review the diff.
 - **Package mirrors, not an internet proxy.** Sandboxes can only download from npm and PyPI.
   Uploads, query strings and credentials are dropped, so a tricked agent has little way to
   leak code. npm also skips releases under 3 days old, as hijacked packages are often caught by then.
+- **Internet access belongs to one job.** Each job gets its own password for the proxy, which
+  stops working when the job ends. The proxy refuses private addresses, checking the address a
+  name really points to, so even `"full"` cannot reach your home network or this machine.
 - **Result files are hostile input.** The agent could replace one with a link to a private
   file, so links and pipes are refused and sizes are capped.
 - **Restarts do not lose work.** Sandboxes run apart from the dispatcher, which reconnects to
@@ -64,9 +81,11 @@ If a repo needs packages, give it a `setup_command` such as `npm ci` or
 - **SQLite, not Redis:** one machine and two jobs at a time do not need another server.
 
 ## Known limits
-- Only npm and PyPI work. Packages that fetch extra files from elsewhere (GitHub, browser
-  downloads, apt) fail, as do lockfiles with direct file links, such as those from uv or Yarn 1.
+- A `setup_command` must work with only npm and PyPI, because the check repeats it. Packages that
+  fetch files from elsewhere (GitHub, browser downloads, apt) fail, as do lockfiles with direct file links, such as those from uv or Yarn 1.
 - Package names an agent requests are visible to npm and PyPI. pip has no minimum release age.
+- The internet proxy only sees site names, not what is sent over HTTPS. Programs that ignore
+  proxy settings cannot connect, and only ports 80 and 443 work (so git needs `https://`).
 - A job's disk use is only partly limited, and containers share the host's kernel.
 - Anyone who controls the dispatcher effectively controls this machine, because it uses Docker.
   Keep it on 127.0.0.1 and keep `data/token` private.

@@ -40,13 +40,13 @@ class Server:
         self.start()
 
     def configure(self, model_url="http://127.0.0.1:8000/v1/models", test_command="sh tests/check.sh",
-                  setup_command="", **limits):
+                  setup_command="", repo="", **limits):
         limits = {"max_running": 2, "memory": "256m", "cpus": 1, "min_free_memory_gb": 1, **limits}
         text = f'[server]\nport = {self.port}\n[limits]\n'
         text += "".join(f"{k} = {json.dumps(v)}\n" for k, v in limits.items())
-        text += (f'[sandbox]\ninstance = "{self.instance}"\nimage = "agent-sandbox:fake"\nmodel_url = "{model_url}"\n'
+        text += (f'[sandbox]\ninstance = "{self.instance}"\nimage = "agent-sandbox:fake"\ninternet_dir = "{ROOT}/data/internet"\nmodel_url = "{model_url}"\n'
                  f'[repos.demo]\npath = "repo"\ntest_command = {json.dumps(test_command)}\ntests_path = "tests"\n'
-                 f'setup_command = {json.dumps(setup_command)}\n')
+                 f'setup_command = {json.dumps(setup_command)}\n{repo}\n')
         (self.folder / "config.toml").write_text(text)
 
     def start(self):
@@ -152,6 +152,22 @@ def test_packages_are_installed_for_the_check(server):
 def test_failed_setup_is_explained(server):
     job = server.wait(server.submit("good"))
     assert job["status"] == "failed" and "no such package" in job["detail"] and not job["steps"], job
+
+
+@limits(repo='internet = "allowlist"\nallowed_sites = ["example.com"]')
+def test_allowed_sites(server):
+    job = server.wait(server.submit("online"))
+    assert job["status"] == "succeeded", job
+    assert job["warnings"] == ["The agent tried sites that were blocked: example.org"]
+    sites = server.call(f"/jobs/{job['id']}/sites")
+    assert (sites["allowed"], sites["blocked"]) == ({"example.com": 1}, {"example.org": 1})
+    assert not list((ROOT / "data/internet").glob(f"*/{job['id']}*")), "access must end with the job"
+
+
+def test_no_internet_by_default(server):
+    job = server.wait(server.submit("online"))
+    assert job["status"] in ("no_changes", "tests_failed"), job
+    assert server.call(f"/jobs/{job['id']}/sites")["allowed"] == {}
 
 
 def test_hostile_result_files(server):

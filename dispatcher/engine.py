@@ -5,8 +5,11 @@ queued -> running -> verifying -> succeeded | tests_failed
 """
 import asyncio
 import fcntl
+import hashlib
+import json
 import logging
 import os
+import secrets
 import shutil
 import time
 import urllib.request
@@ -132,7 +135,7 @@ class Engine:
         while True:
             try:
                 while len(self.tasks) < self.c.max_running and (job := self.store.next_queued()):
-                    self.waiting_reason = await self._not_ready()
+                    self.waiting_reason = await self._not_ready(job)
                     if self.waiting_reason:
                         break
                     # The job may have been cancelled while we were checking.
@@ -154,13 +157,16 @@ class Engine:
             except TimeoutError:
                 pass
 
-    async def _not_ready(self):
+    async def _not_ready(self, job):
         """Why a job cannot start right now, or None. Waiting beats failing."""
         with open("/proc/meminfo") as f:
             free = next(int(l.split()[1]) for l in f if l.startswith("MemAvailable")) / 1024**2
         if free < self.c.min_free_memory_gb:
             return f"low memory: {free:.1f} GB available, {self.c.min_free_memory_gb} needed"
-        for proxy in (self.c.proxy, self.c.package_proxy):
+        proxies = [self.c.proxy, self.c.package_proxy]
+        if (repo := self.c.repos.get(job["repo"])) and repo.internet != "packages":
+            proxies.append(self.c.internet_proxy)
+        for proxy in proxies:
             code, out = await self._docker("inspect", "-f", "{{.State.Running}}", proxy)
             if code or out.strip() != b"true":
                 return f"the proxy '{proxy}' is not running (run ./setup.sh)"
@@ -192,6 +198,7 @@ class Engine:
         task.add_done_callback(done)
 
     def _finish(self, job_id, status, **values):
+        self._policy(job_id).unlink(missing_ok=True)  # in case it never got that far
         self.store.update(job_id, status=status, finished_at=time.time(), **values)
         log.info("job %s: %s %s", job_id, status, values.get("detail") or "")
 
@@ -200,6 +207,7 @@ class Engine:
             if self.store.get(job_id)["status"] == "running":
                 ending = await self._run_agent(self.store.get(job_id))
                 await self._remove(job_id)
+                self._close_internet(self.store.get(job_id))
                 if ending:
                     return self._finish(job_id, ending[0], detail=ending[1])
                 self.store.update(job_id, status="verifying")
@@ -279,14 +287,44 @@ class Engine:
                                      str(folder / "in/repo.bundle"), *refs)
         if code:
             raise RuntimeError(f"could not copy the repo: {out.decode(errors='replace')[-500:]}")
+        internet = self._open_internet(job["id"], repo) if repo.internet != "packages" else []
         code, out = await self._docker(
             "run", "-d", "--name", self._name(job["id"]), "--network", self.c.network,
             *self._limits(), "--log-opt", "max-size=1m",
             "-e", f"JOB_ID={job['id']}", "-e", f"AGENT_TIMEOUT={job['timeout_s']}",
-            "-e", f"SETUP_CMD={repo.setup_command}", "-e", f"SETUP_TIMEOUT={self.c.setup_timeout_s}",
+            "-e", f"SETUP_CMD={repo.setup_command}", "-e", f"SETUP_TIMEOUT={self.c.setup_timeout_s}", *internet,
             "-v", f"{folder}/in:/in:ro", "-v", f"{folder}/out:/out", self.c.image)
         if code:
             raise RuntimeError(f"could not start the sandbox: {out.decode(errors='replace')[-500:]}")
+
+    # ---- internet access ----
+
+    def _policy(self, job_id):
+        return self.c.internet_dir / "policy" / f"{job_id}.json"
+
+    def _open_internet(self, job_id, repo):
+        """Gives one job a password for the internet proxy. Returns its docker options."""
+        password = secrets.token_hex(24)
+        sites = None if repo.internet == "full" else list(repo.allowed_sites)
+        self._policy(job_id).parent.mkdir(parents=True, exist_ok=True)
+        self._policy(job_id).write_text(json.dumps(
+            {"password_sha256": hashlib.sha256(password.encode()).hexdigest(), "sites": sites}))
+        url = f"http://{job_id}:{password}@internet:3128"
+        env = {"NO_PROXY": "llm,npm-registry,pypi,localhost,127.0.0.1", "HTTP_PROXY": url, "HTTPS_PROXY": url}
+        env |= {k.lower(): v for k, v in env.items()} | {"NODE_USE_ENV_PROXY": "1"}
+        return [a for k, v in env.items() for a in ("-e", f"{k}={v}")]
+
+    def _close_internet(self, job):
+        """Ends the job's access and keeps a list of the sites it used."""
+        self._policy(job["id"]).unlink(missing_ok=True)
+        log_file = self.c.internet_dir / "log" / f"{job['id']}.jsonl"
+        if not log_file.exists():
+            return
+        shutil.move(log_file, self.folder(job) / "sites.jsonl")
+        blocked = results.parse_sites((self.folder(job) / "sites.jsonl").read_bytes())["blocked"]
+        if blocked:
+            names = ", ".join(list(blocked)[:10])
+            self.store.update(job["id"], warnings=[f"The agent tried sites that were blocked: {names}"])
 
     async def _verify(self, job):
         """Re-tests the result in clean sandboxes. The agent's word is not enough."""
@@ -303,7 +341,7 @@ class Engine:
         if not rows:
             return self._finish(job_id, "no_changes", detail="the commits contain no changes")
 
-        warnings, files = [], [r[2].strip('"') for r in rows]
+        warnings, files = job["warnings"], [r[2].strip('"') for r in rows]
         prefix = repo.tests_path.rstrip("/")
         touched_tests = bool(prefix) and any(f == prefix or f.startswith(prefix + "/") for f in files)
         if numstat.startswith(b"EDITED_TEST "):

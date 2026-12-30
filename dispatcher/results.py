@@ -41,6 +41,19 @@ def folder_size(path) -> int:
     return total
 
 
+def parse_sites(raw: bytes) -> dict:
+    """Counts the internet proxy's log by result and site."""
+    out = {"allowed": {}, "blocked": {}, "failed": {}}
+    for line in raw.splitlines():
+        try:
+            entry = json.loads(line)
+            sites = out[entry["result"]]
+            sites[entry["site"]] = sites.get(entry["site"], 0) + 1
+        except (ValueError, KeyError, TypeError):
+            continue
+    return out
+
+
 def parse_events(raw: bytes) -> dict:
     """Turns OpenCode's JSON event stream into counts and readable progress."""
     out = {"steps": 0, "tool_calls": 0, "input_tokens": 0, "output_tokens": 0,

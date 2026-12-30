@@ -1,5 +1,5 @@
 #!/bin/bash
-# Builds the image, the isolated networks and the two proxies. Safe to re-run.
+# Builds the image, the isolated networks and the three proxies. Safe to re-run.
 set -euo pipefail
 cd "$(dirname "$0")"
 cp "${OPENCODE_BIN:-$HOME/.opencode/bin/opencode}" image/opencode
@@ -27,6 +27,18 @@ for net in agent-net agent-check-net; do
   docker network connect --alias npm-registry --alias pypi $net agent-package-proxy
 done
 docker start agent-package-proxy
+
+# Only on agent-net: re-testing a result never gets internet access.
+mkdir -p data/internet/{policy,log} && chmod 700 data
+docker rm -f agent-internet-proxy >/dev/null 2>&1 || true
+docker create --name agent-internet-proxy --restart unless-stopped --init \
+  --memory 256m --pids-limit 64 --cap-drop ALL --security-opt no-new-privileges --read-only \
+  --user "$(id -u):$(id -g)" --network agent-egress \
+  -v "$PWD/proxy/internet.py:/internet.py:ro" \
+  -v "$PWD/data/internet/policy:/state/policy:ro" -v "$PWD/data/internet/log:/state/log" \
+  python:3.13-alpine python -u /internet.py /state >/dev/null
+docker network connect --alias internet agent-net agent-internet-proxy
+docker start agent-internet-proxy
 
 # Throwaway repos with failing tests, for trying things out.
 for name in durations slugs; do
