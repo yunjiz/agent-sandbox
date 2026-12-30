@@ -48,6 +48,27 @@ The task and the agent's summary are shown in the pull request, so on a public r
 repo, so workflows triggered by pushes or pull requests run the agent's code with those secrets.
 Remove the secrets or limit those workflows first.
 
+### A default repo for new projects
+Jobs that name no repo go to `default_repo`, so one shared repo can hold everything your agents make:
+```
+./agentctl submit "Create a Python project called wordfreq that ..."
+```
+To set this up, copy `monorepo-template/` into a new GitHub repo, then create `config.local.toml`
+(git ignores it, so your settings stay yours):
+```toml
+default_repo = "playground"
+
+[repos.playground]
+github = "owner/agent-playground"
+setup_command = "./check.sh --setup"
+test_command = "./check.sh --test"
+tests_path = ["check.sh", "projects/*/tests/**"]
+own_tests = "required"
+```
+Each project lives in `projects/<name>/`. Agents get their rules from the template's `AGENTS.md`, and
+`check.sh` tests only the projects a job changed. A new project has no earlier tests to protect it, so
+`own_tests = "required"` makes the job fail unless the agent wrote tests and they pass.
+
 ### Internet access
 Set `internet` for a repo in `config.toml`. `agentctl sites ID` lists the sites a job used or tried.
 

@@ -24,17 +24,33 @@ GRACE_S = 60          # extra time after the agent's own timeout to export its w
 VERIFY_TIMEOUT_S = 600
 PATCH_LIMIT = 5_000_000
 SEPARATOR = b"\n---PATCH---\n"
-TEST_SETTINGS = {"conftest.py", "pytest.ini", "pyproject.toml", "setup.cfg", "tox.ini", "package.json", "Makefile"}
 
 LOAD_RESULT = """set -euo pipefail
 git clone -q /in/repo.bundle /workspace/v; cd /workspace/v; base=$(git rev-parse HEAD)
 git -c transfer.fsckObjects=true fetch -q /out/result.bundle "refs/heads/$BRANCH"
 git checkout -q --detach FETCH_HEAD
 """
+# TESTS holds the repo's tests_path patterns, one per line.
+FIND_TESTS = LOAD_RESULT + """specs=()
+while IFS= read -r s; do if [ -n "$s" ]; then specs+=(":(glob)${s%/}"); fi; done <<<"$TESTS"
+tests() {  # lists changed test files: tests <kinds of change> [options]
+  if [ ${#specs[@]} -gt 0 ]; then
+    git diff --name-only --no-renames --diff-filter="$1" "${@:2}" "$base" HEAD -- "${specs[@]}"
+  fi
+}
+"""
 # Runs none of the agent's code, so the diff it prints can be trusted.
-EXPORT = LOAD_RESULT + """if [ -n "$TESTS" ]; then
-  git diff --name-only --no-renames --diff-filter=MDT "$base" HEAD -- "$TESTS" | sed 's/^/EDITED_TEST /'
-fi
+EXPORT = FIND_TESTS + """tests MDT | sed 's/^/EDITED_TEST /'
+tests A | sed 's/^/NEW_TEST /'
+# Files that can change how tests run. In a brand-new folder they affect nothing older.
+git diff --name-only --no-renames -z "$base" HEAD | while IFS= read -r -d '' f; do
+  case "${f##*/}" in
+    conftest.py|pytest.ini|pyproject.toml|setup.cfg|tox.ini|package.json|Makefile) ;;
+    *) continue ;;
+  esac
+  d=$(dirname "$f")
+  if [ "$d" = . ] || git cat-file -e "$base:$d" 2>/dev/null; then printf 'SETTINGS %s\\n' "${f//[[:cntrl:]]/?}"; fi
+done
 git diff --numstat --no-renames "$base" HEAD
 printf '\\n---PATCH---\\n'
 git diff --binary "$base" HEAD
@@ -44,9 +60,8 @@ SETUP = """if [ -n "$SETUP_CMD" ]; then
     tail -c 3000 /tmp/setup.log; echo "SETUP FAILED"; exit 91; }
 fi
 """
-VERIFY = LOAD_RESULT + """if [ -n "$TESTS" ]; then
-  rm -rf -- "$TESTS"; git checkout -q "$base" -- "$TESTS"
-fi
+VERIFY = FIND_TESTS + """tests A -z | xargs -0 -r rm -rf --
+tests MDT -z | xargs -0 -r git --literal-pathspecs checkout -q "$base" --
 """ + SETUP + """exec 2>&1; bash -c "$TEST_CMD"
 """
 # The same tests plus whatever tests the agent wrote.
@@ -349,7 +364,7 @@ class Engine:
         repo = self.c.repos.get(job["repo"])
         if not repo:
             raise RuntimeError(f"repo '{job['repo']}' is no longer in config.toml")
-        code, out, _ = await self._check(job, folder, EXPORT, {"TESTS": repo.tests_path}, PATCH_LIMIT, tail=False)
+        code, out, _ = await self._check(job, folder, EXPORT, {"TESTS": "\n".join(repo.tests_path)}, PATCH_LIMIT, tail=False)
         if code:
             return self._finish(job_id, "failed", detail="the agent's commits could not be read")
         numstat, _, patch = out.partition(SEPARATOR)
@@ -358,12 +373,13 @@ class Engine:
         if not rows:
             return self._finish(job_id, "no_changes", detail="the commits contain no changes")
 
-        warnings, files = job["warnings"], [r[2].strip('"') for r in rows]
-        prefix = repo.tests_path.rstrip("/")
-        touched_tests = bool(prefix) and any(f == prefix or f.startswith(prefix + "/") for f in files)
-        if numstat.startswith(b"EDITED_TEST "):
+        notes = [n.split(" ", 1) for n in numstat.decode(errors="replace").splitlines() if "\t" not in n and " " in n]
+        edited, added, settings = ([n[1] for n in notes if n[0] == kind]
+                                   for kind in ("EDITED_TEST", "NEW_TEST", "SETTINGS"))
+        warnings = job["warnings"]
+        if edited:
             warnings.append("The agent edited existing tests. The originals were used for checking.")
-        if odd := [f for f in files if f.rsplit("/", 1)[-1] in TEST_SETTINGS and not (prefix and f.startswith(prefix + "/"))]:
+        if odd := [f for f in settings if f not in edited + added]:
             warnings.append(f"The agent changed files that can affect how tests run: {', '.join(odd[:5])}")
         if len(patch) >= PATCH_LIMIT - len(numstat) - len(SEPARATOR):
             warnings.append("The diff is too large to show in full.")
@@ -371,17 +387,19 @@ class Engine:
                           lines_added=sum(int(r[0]) for r in rows if r[0].isdigit()),
                           lines_removed=sum(int(r[1]) for r in rows if r[1].isdigit()))
 
-        env = {"TESTS": repo.tests_path, "TEST_CMD": repo.test_command,
+        env = {"TESTS": "\n".join(repo.tests_path), "CHECK": "original", "TEST_CMD": repo.test_command,
                "SETUP_CMD": repo.setup_command, "SETUP_TIMEOUT": self.c.setup_timeout_s}
         # Only repos that need packages get a network here, and it reaches nothing else.
         net = self.c.check_network if repo.setup_command else "none"
         code, out, timed_out = await self._check(job, folder, VERIFY, env, 100_000, tail=True, network=net)
         (folder / "tests.log").write_bytes(out)
-        if touched_tests and not code:
-            own_code, own_out, _ = await self._check(
-                job, folder, VERIFY_OWN, env, 100_000, tail=True, network=net)
+        if not code and (edited or added or repo.own_tests == "required"):
+            own_code, own_out, own_late = await self._check(
+                job, folder, VERIFY_OWN, {**env, "CHECK": "own"}, 100_000, tail=True, network=net)
             (folder / "tests.log").write_bytes(out + b"\n== with the agent's own tests ==\n" + own_out)
-            if own_code:
+            if own_code and repo.own_tests == "required":
+                code, out, timed_out = own_code, own_out, own_late
+            elif own_code:
                 warnings.append("The original tests pass, but the agent's own tests fail.")
                 self.store.update(job_id, warnings=warnings)
         detail = None

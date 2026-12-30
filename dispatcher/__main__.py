@@ -18,7 +18,7 @@ from .store import FINISHED, Conflict
 
 
 class NewJob(BaseModel):
-    repo: str
+    repo: str | None = None
     task: str = Field(min_length=1, max_length=50_000)
     timeout_s: int | None = Field(None, ge=10)
     idempotency_key: str | None = Field(None, min_length=1, max_length=200)
@@ -65,7 +65,7 @@ def create_app(cfg):
 
     @app.get("/repos")
     async def repos():
-        return {n: {"test_command": r.test_command, "tests_path": r.tests_path,
+        return {n: {"default": n == cfg.default_repo, "test_command": r.test_command, "tests_path": r.tests_path,
                     "github": r.github, "internet": r.internet, "allowed_sites": r.allowed_sites} for n, r in cfg.repos.items()}
 
     @app.get("/stats")
@@ -74,11 +74,12 @@ def create_app(cfg):
 
     @app.post("/jobs", status_code=202)
     async def submit(new: NewJob, response: Response):
-        if new.repo not in cfg.repos:
-            raise HTTPException(400, f"unknown repo; choose one of: {', '.join(cfg.repos) or '(none)'}")
+        repo = new.repo or cfg.default_repo
+        if repo not in cfg.repos:
+            raise HTTPException(400, f"unknown repo '{repo}'; choose one of: {', '.join(cfg.repos) or '(none)'}")
         timeout = min(new.timeout_s or cfg.timeout_s, cfg.timeout_s)
         try:
-            job, created = state["engine"].submit(new.repo, new.task, timeout, new.idempotency_key)
+            job, created = state["engine"].submit(repo, new.task, timeout, new.idempotency_key)
         except Conflict as e:
             raise HTTPException(409, str(e))
         if not created:

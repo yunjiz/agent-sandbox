@@ -25,8 +25,13 @@ package_proxy = "agent-package-proxy"
 internet_proxy = "agent-internet-proxy" # only needed by repos with more internet access
 model_url = "http://127.0.0.1:8000/v1/models"
 
+# Your own repos can go in config.local.toml instead, which git ignores. It can also set
+#   default_repo = "name"      # used when a job names no repo
+#
 # Only repos listed here can be used. tests_path is restored to the original
 # before checking a result, so an agent cannot pass by editing the tests.
+# tests_path may be a list, with patterns such as "projects/*/tests/**".
+# own_tests = "required" also fails a job if the agent's own new tests fail.
 # setup_command is optional. It installs packages before the agent starts and again
 # before the result is checked, for example "npm ci" or "pip install -r requirements.txt".
 #
