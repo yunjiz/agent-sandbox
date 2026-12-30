@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Command-line client for the dispatcher. Run ./agentctl --help."""
-import argparse, json, re, sys, tomllib, urllib.error, urllib.request
+import argparse, getpass, json, os, re, sys, tomllib, urllib.error, urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
@@ -37,6 +37,25 @@ def show(job):
         print("  WARNING:", clean(w))
     if job["detail"]:
         print("  detail:", clean(job["detail"]))
+    if job["pr_url"]:
+        print("  pull request:", clean(job["pr_url"]))
+    elif job["pr_error"]:
+        print("  NO PULL REQUEST:", clean(job["pr_error"]), f"\n  To try again: ./agentctl pr {job['id']}")
+
+
+def save_github_token(path):
+    print("Create a fine-grained token at https://github.com/settings/personal-access-tokens/new\n"
+          "  Repository access: only the repos your agents may work on\n"
+          "  Permissions: Contents (read and write), Pull requests (read and write). Nothing else.")
+    token = getpass.getpass("Paste the token (it stays hidden): ").strip()
+    if not token.startswith("github_pat_"):
+        sys.exit("That is not a fine-grained token (they start with github_pat_). "
+                 "Other kinds can reach all your repos, so nothing was saved.")
+    path.parent.mkdir(mode=0o700, exist_ok=True)
+    path.unlink(missing_ok=True)
+    with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as f:
+        f.write(token)
+    print("Saved to", path)
 
 
 def watch(job_id):
@@ -67,15 +86,19 @@ a.add_argument("--watch", action="store_true", help="follow it until it finishes
 s.add_parser("list", help="recent jobs")
 for name, text in [("status", "one job"), ("watch", "follow a job"), ("diff", "the changes it made"),
                    ("log", "errors and test output"), ("sites", "websites it used or tried"),
-                    ("cancel", "stop a job")]:
+                    ("cancel", "stop a job"), ("pr", "open a missing pull request")]:
     s.add_parser(name, help=text).add_argument("id")
 s.add_parser("stats", help="success rate, time and tokens"); s.add_parser("repos", help="allowed repos")
+s.add_parser("github-token", help="save the GitHub token used for pull requests")
 s.add_parser("health", help="is it running, and what is it waiting for")
 args = p.parse_args()
 
 cfg_path = Path(args.config).resolve()
 server = tomllib.loads(cfg_path.read_text()).get("server", {})
 URL = f"http://{server.get('host', '127.0.0.1')}:{server.get('port', 8090)}"
+if args.cmd == "github-token":
+    save_github_token(cfg_path.parent / server.get("data_dir", "data") / "github-token")
+    sys.exit()
 try:
     TOKEN = (cfg_path.parent / server.get("data_dir", "data") / "token").read_text().strip()
 except FileNotFoundError:
@@ -96,7 +119,7 @@ elif args.cmd in ("diff", "log"):
     print("\n".join(clean(l) for l in call(f"/jobs/{args.id}/{args.cmd}").split("\n")))
 elif args.cmd == "sites":
     print(json.dumps(call(f"/jobs/{args.id}/sites"), indent=2))
-elif args.cmd == "cancel":
-    show(call(f"/jobs/{args.id}/cancel", method="POST"))
+elif args.cmd in ("cancel", "pr"):
+    show(call(f"/jobs/{args.id}/{args.cmd}", method="POST"))
 else:
     print(json.dumps(call("/" + args.cmd), indent=2))

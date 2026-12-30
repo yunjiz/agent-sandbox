@@ -5,17 +5,15 @@ Needs ./setup.sh and internet access.
 import hashlib
 import json
 import subprocess
-import sys
 import uuid
 from pathlib import Path
 
 import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path[:0] = [str(ROOT), str(ROOT / "proxy")]
-import internet  # noqa: E402
+import internet
 
-from dispatcher.config import Repo  # noqa: E402
+from dispatcher.config import Repo
 
 STATE = ROOT / "data/internet"
 

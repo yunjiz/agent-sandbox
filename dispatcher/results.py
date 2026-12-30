@@ -23,6 +23,16 @@ def read_untrusted(path, limit=1_000_000, tail=False) -> bytes:
         return f.read(limit)
 
 
+def copy_untrusted(source, target, limit) -> bool:
+    """Copies a regular file of at most `limit` bytes. Returns False if it is anything else."""
+    data = read_untrusted(source, limit + 1)
+    if not data or len(data) > limit:
+        return False
+    with open(target, "wb") as f:
+        f.write(data)
+    return True
+
+
 def is_regular_file(path) -> bool:
     try:
         return stat.S_ISREG(os.lstat(path).st_mode)

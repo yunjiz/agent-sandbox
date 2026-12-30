@@ -1,6 +1,6 @@
 r"""Runs queued jobs in sandboxes and decides how each one ended.
 
-queued -> running -> verifying -> succeeded | tests_failed
+queued -> running -> verifying -> (publishing ->) succeeded | tests_failed
                  \-> no_changes | failed | timed_out | stuck | cancelled
 """
 import asyncio
@@ -15,7 +15,7 @@ import time
 import urllib.request
 from pathlib import Path
 
-from . import results
+from . import github, results
 from .config import Config
 from .store import Store
 
@@ -69,6 +69,9 @@ class Engine:
             fcntl.flock(self._lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
             raise SystemExit("another dispatcher is already using this data folder")
+        self.github = github.GitHub(config.data_dir / "github", config.data_dir / "github-token",
+                                    config.github_api, config.github_web)
+        self.publishing = set()
         self.store = Store(config.data_dir / "jobs.db")
         self.tasks: dict[str, asyncio.Task] = {}
         self.waiting_reason = None
@@ -95,7 +98,7 @@ class Engine:
         if state and not state[0] and not self._completed(job):
             await self._remove(job["id"])
             state = None
-        if job["status"] == "verifying" or state:
+        if job["status"] in ("verifying", "publishing") or state:
             log.info("job %s: resuming after restart", job["id"])
             self._supervise(job["id"])
         elif job["cancel_requested"]:
@@ -166,6 +169,12 @@ class Engine:
         proxies = [self.c.proxy, self.c.package_proxy]
         if (repo := self.c.repos.get(job["repo"])) and repo.internet != "packages":
             proxies.append(self.c.internet_proxy)
+        if repo and repo.github:
+            try:
+                if not self.github.token():
+                    return "there is no GitHub token (run ./agentctl github-token)"
+            except github.GitHubError as e:
+                return str(e)
         for proxy in proxies:
             code, out = await self._docker("inspect", "-f", "{{.State.Running}}", proxy)
             if code or out.strip() != b"true":
@@ -211,7 +220,11 @@ class Engine:
                 if ending:
                     return self._finish(job_id, ending[0], detail=ending[1])
                 self.store.update(job_id, status="verifying")
-            await self._verify(self.store.get(job_id))
+            if self.store.get(job_id)["status"] == "verifying":
+                await self._verify(self.store.get(job_id))
+            if self.store.get(job_id)["status"] == "publishing":
+                await self.publish(self.store.get(job_id), passed=True)
+                self._finish(job_id, "succeeded")
         except asyncio.CancelledError:
             raise  # the dispatcher is stopping; leave the sandbox alone
         except Cancelled:
@@ -281,12 +294,16 @@ class Engine:
         (folder / "out").mkdir()
         (folder / "in/task.txt").write_text(job["task"])
         # The sandbox gets a copy of the committed code, never the repo itself.
-        _, branch = await self._exec("git", "-C", str(repo.path), "branch", "--show-current")
-        refs = ["HEAD", *branch.decode().split()]
-        code, out = await self._exec("git", "-C", str(repo.path), "bundle", "create", "-q",
-                                     str(folder / "in/repo.bundle"), *refs)
-        if code:
-            raise RuntimeError(f"could not copy the repo: {out.decode(errors='replace')[-500:]}")
+        if repo.github:
+            base = await self.github.prepare(repo.github, repo.branch, folder / "in/repo.bundle")
+            (folder / "base").write_text(base)
+        else:
+            _, branch = await self._exec("git", "-C", str(repo.path), "branch", "--show-current")
+            refs = ["HEAD", *branch.decode().split()]
+            code, out = await self._exec("git", "-C", str(repo.path), "bundle", "create", "-q",
+                                         str(folder / "in/repo.bundle"), *refs)
+            if code:
+                raise RuntimeError(f"could not copy the repo: {out.decode(errors='replace')[-500:]}")
         internet = self._open_internet(job["id"], repo) if repo.internet != "packages" else []
         code, out = await self._docker(
             "run", "-d", "--name", self._name(job["id"]), "--network", self.c.network,
@@ -372,8 +389,38 @@ class Engine:
             detail = "the tests did not finish in time"
         elif code:
             detail = f"tests exited with code {code}: " + out.decode(errors="replace").strip()[-600:]
-        self._finish(job_id, "tests_failed" if detail else "succeeded", detail=detail,
-                     verify_seconds=round(time.time() - started, 1))
+        self.store.update(job_id, detail=detail, verify_seconds=round(time.time() - started, 1))
+        if repo.github and not detail:
+            return self.store.update(job_id, status="publishing")
+        self._finish(job_id, "tests_failed" if detail else "succeeded", detail=detail)
+
+    # ---- pull requests ----
+
+    async def publish(self, job, passed):
+        """Opens the pull request. A problem here is recorded but does not undo the result."""
+        job_id, folder, repo = job["id"], self.folder(job), self.c.repos.get(job["repo"])
+        if job_id in self.publishing:
+            return
+        self.publishing.add(job_id)
+        try:
+            if not repo or not repo.github:
+                raise github.GitHubError("this repo has no github setting in config.toml")
+            if not (folder / "base").exists():
+                raise github.GitHubError("this job did not start from GitHub, or its files were deleted")
+            # The sandbox is gone, so this is exactly the file that was tested.
+            if not results.copy_untrusted(folder / "out/result.bundle", folder / "result.bundle",
+                                          self.c.max_output_mb * 1024**2):
+                raise github.GitHubError("the agent's commits could not be read")
+            # Anything doubtful becomes a draft, which GitHub will not merge by accident.
+            url = await self.github.publish(
+                repo.github, repo.branch, (folder / "base").read_text(), folder / "result.bundle", job,
+                github.describe(job, repo.test_command, passed), draft=not passed or bool(job["warnings"]))
+            self.store.update(job_id, pr_url=url, pr_error=None)
+        except Exception as e:
+            log.warning("job %s: no pull request: %s", job_id, e)
+            self.store.update(job_id, pr_error=str(e)[:1000])
+        finally:
+            self.publishing.discard(job_id)
 
     async def _check(self, job, folder, script, env, limit, tail, network="none"):
         """Runs a script against the result. Returns (exit code, output, timed out)."""

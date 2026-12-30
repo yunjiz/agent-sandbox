@@ -66,7 +66,7 @@ def create_app(cfg):
     @app.get("/repos")
     async def repos():
         return {n: {"test_command": r.test_command, "tests_path": r.tests_path,
-                    "internet": r.internet, "allowed_sites": r.allowed_sites} for n, r in cfg.repos.items()}
+                    "github": r.github, "internet": r.internet, "allowed_sites": r.allowed_sites} for n, r in cfg.repos.items()}
 
     @app.get("/stats")
     async def stats():
@@ -101,6 +101,17 @@ def create_app(cfg):
     async def cancel(job_id: str):
         find(job_id)
         return state["engine"].cancel(job_id)
+
+    @app.post("/jobs/{job_id}/pr")
+    async def pull_request(job_id: str):
+        """Opens a missing pull request: after an error, or for work that failed the tests."""
+        job = find(job_id)
+        if job["pr_url"]:
+            return job
+        if job["status"] not in ("succeeded", "tests_failed"):
+            raise HTTPException(409, f"a job that is '{job['status']}' has nothing to publish")
+        await state["engine"].publish(job, passed=job["status"] == "succeeded")
+        return find(job_id)
 
     @app.get("/jobs/{job_id}/progress")
     async def progress(job_id: str):

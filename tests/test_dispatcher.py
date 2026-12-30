@@ -40,12 +40,12 @@ class Server:
         self.start()
 
     def configure(self, model_url="http://127.0.0.1:8000/v1/models", test_command="sh tests/check.sh",
-                  setup_command="", repo="", **limits):
+                  setup_command="", repo="", source='path = "repo"', sandbox="", **limits):
         limits = {"max_running": 2, "memory": "256m", "cpus": 1, "min_free_memory_gb": 1, **limits}
         text = f'[server]\nport = {self.port}\n[limits]\n'
         text += "".join(f"{k} = {json.dumps(v)}\n" for k, v in limits.items())
         text += (f'[sandbox]\ninstance = "{self.instance}"\nimage = "agent-sandbox:fake"\ninternet_dir = "{ROOT}/data/internet"\nmodel_url = "{model_url}"\n'
-                 f'[repos.demo]\npath = "repo"\ntest_command = {json.dumps(test_command)}\ntests_path = "tests"\n'
+                 f'{sandbox}\n[repos.demo]\n{source}\ntest_command = {json.dumps(test_command)}\ntests_path = "tests"\n'
                  f'setup_command = {json.dumps(setup_command)}\n{repo}\n')
         (self.folder / "config.toml").write_text(text)
 
