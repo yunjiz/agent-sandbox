@@ -116,7 +116,8 @@ def create_app(cfg):
         folder = state["engine"].folder(find(job_id))
         agent = results.read_untrusted(folder / "out/agent.log", 100_000, tail=True).decode(errors="replace")
         tests = results.read_untrusted(folder / "tests.log", 100_000, tail=True).decode(errors="replace")
-        return f"== agent errors ==\n{agent}\n== test output ==\n{tests}"
+        setup = results.read_untrusted(folder / "out/setup.log", 100_000, tail=True).decode(errors="replace")
+        return f"== setup ==\n{setup}\n== agent errors ==\n{agent}\n== test output ==\n{tests}"
 
     return app
 

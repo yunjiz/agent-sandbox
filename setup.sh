@@ -1,23 +1,39 @@
 #!/bin/bash
-# Builds the image, the isolated network and the model proxy. Safe to re-run.
+# Builds the image, the isolated networks and the two proxies. Safe to re-run.
 set -euo pipefail
 cd "$(dirname "$0")"
 cp "${OPENCODE_BIN:-$HOME/.opencode/bin/opencode}" image/opencode
 docker build -t agent-sandbox:latest image
 # internal + isolated: no internet, and no route to the host itself.
-docker network inspect agent-net >/dev/null 2>&1 || docker network create --internal \
-  -o com.docker.network.bridge.gateway_mode_ipv4=isolated agent-net
+# agent-net reaches the model and packages; agent-check-net only packages.
+for net in agent-net agent-check-net; do
+  docker network inspect $net >/dev/null 2>&1 || docker network create --internal \
+    -o com.docker.network.bridge.gateway_mode_ipv4=isolated $net
+done
+docker network inspect agent-egress >/dev/null 2>&1 || docker network create agent-egress
 docker rm -f agent-llm-proxy >/dev/null 2>&1 || true
 docker create --name agent-llm-proxy --restart unless-stopped --memory 128m \
   --add-host host.docker.internal:host-gateway \
-  -v "$PWD/proxy/nginx.conf:/etc/nginx/nginx.conf:ro" nginx:alpine >/dev/null
+  -v "$PWD/proxy/llm.conf:/etc/nginx/nginx.conf:ro" nginx:alpine >/dev/null
 docker network connect --alias llm agent-net agent-llm-proxy
 docker start agent-llm-proxy
 
-# A throwaway repo with failing tests, for trying things out.
-if [ ! -e examples/durations ]; then
-  mkdir -p examples && cp -r example-src examples/durations
-  git -C examples/durations init -q -b main
-  git -C examples/durations add -A
-  git -C examples/durations -c user.name=example -c user.email=example@example.invalid commit -q -m "Buggy duration parser with failing tests"
-fi
+docker rm -f agent-package-proxy >/dev/null 2>&1 || true
+docker create --name agent-package-proxy --restart unless-stopped --memory 512m \
+  --network agent-egress --log-opt max-size=10m --log-opt max-file=3 \
+  -v "$PWD/proxy/packages.conf:/etc/nginx/nginx.conf:ro" \
+  -v agent-package-cache:/cache nginx:alpine >/dev/null
+for net in agent-net agent-check-net; do
+  docker network connect --alias npm-registry --alias pypi $net agent-package-proxy
+done
+docker start agent-package-proxy
+
+# Throwaway repos with failing tests, for trying things out.
+for name in durations slugs; do
+  repo=examples/$name
+  [ -e $repo ] && continue
+  mkdir -p examples && cp -r example-src/$name $repo
+  git -C $repo init -q -b main
+  git -C $repo add -A
+  git -C $repo -c user.name=example -c user.email=example@example.invalid commit -q -m "Example with failing tests"
+done

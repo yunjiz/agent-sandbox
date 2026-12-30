@@ -9,6 +9,7 @@ class Repo:
     path: Path
     test_command: str
     tests_path: str = ""
+    setup_command: str = ""
 
 
 @dataclass(frozen=True)
@@ -21,6 +22,7 @@ class Config:
     cpus: float = 4
     timeout_s: int = 1800
     stuck_s: int = 600
+    setup_timeout_s: int = 600
     max_output_mb: int = 200
     min_free_memory_gb: float = 6
     max_attempts: int = 2
@@ -28,7 +30,9 @@ class Config:
     instance: str = "agent"
     image: str = "agent-sandbox:latest"
     network: str = "agent-net"
+    check_network: str = "agent-check-net"
     proxy: str = "agent-llm-proxy"
+    package_proxy: str = "agent-package-proxy"
     model_url: str = "http://127.0.0.1:8000/v1/models"
     repos: dict[str, Repo] = field(default_factory=dict)
 

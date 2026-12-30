@@ -39,12 +39,14 @@ class Server:
         self.configure(**limits)
         self.start()
 
-    def configure(self, model_url="http://127.0.0.1:8000/v1/models", test_command="sh tests/check.sh", **limits):
+    def configure(self, model_url="http://127.0.0.1:8000/v1/models", test_command="sh tests/check.sh",
+                  setup_command="", **limits):
         limits = {"max_running": 2, "memory": "256m", "cpus": 1, "min_free_memory_gb": 1, **limits}
         text = f'[server]\nport = {self.port}\n[limits]\n'
         text += "".join(f"{k} = {json.dumps(v)}\n" for k, v in limits.items())
         text += (f'[sandbox]\ninstance = "{self.instance}"\nimage = "agent-sandbox:fake"\nmodel_url = "{model_url}"\n'
-                 f'[repos.demo]\npath = "repo"\ntest_command = "{test_command}"\ntests_path = "tests"\n')
+                 f'[repos.demo]\npath = "repo"\ntest_command = {json.dumps(test_command)}\ntests_path = "tests"\n'
+                 f'setup_command = {json.dumps(setup_command)}\n')
         (self.folder / "config.toml").write_text(text)
 
     def start(self):
@@ -138,6 +140,18 @@ def test_new_tests_are_welcome_but_edits_are_flagged(server):
     assert "agent's own tests" in server.call(f"/jobs/{added}/log")
     job = server.wait(edited)
     assert job["status"] == "succeeded" and len(job["warnings"]) == 2, job
+
+
+@limits(setup_command="pip install -q six", test_command="python3 -c 'import six' && sh tests/check.sh")
+def test_packages_are_installed_for_the_check(server):
+    job = server.wait(server.submit("good"))
+    assert (job["status"], job["files_changed"]) == ("succeeded", 1), job
+
+
+@limits(setup_command="echo no such package; exit 7")
+def test_failed_setup_is_explained(server):
+    job = server.wait(server.submit("good"))
+    assert job["status"] == "failed" and "no such package" in job["detail"] and not job["steps"], job
 
 
 def test_hostile_result_files(server):

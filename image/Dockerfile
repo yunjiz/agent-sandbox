@@ -9,6 +9,13 @@ COPY opencode.jsonc /home/node/.config/opencode/opencode.jsonc
 COPY run-task.sh /usr/local/bin/run-task
 RUN chmod 755 /usr/local/bin/opencode /usr/local/bin/run-task \
  && mkdir -p /workspace && chown -R node:node /workspace /home/node
+# npm and pip use the read-only mirrors (proxy/packages.conf). npm also skips
+# releases younger than 3 days, since hijacked packages are usually caught by then.
+ENV npm_config_registry=http://npm-registry/ npm_config_audit=false npm_config_fund=false \
+    npm_config_update_notifier=false npm_config_min_release_age=3 \
+    PIP_INDEX_URL=http://pypi/simple/ PIP_TRUSTED_HOST=pypi \
+    PIP_BREAK_SYSTEM_PACKAGES=1 PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    PATH=/home/node/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 # Never root inside the sandbox (this user is uid 1000).
 USER node
 WORKDIR /workspace
