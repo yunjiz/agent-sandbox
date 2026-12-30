@@ -15,12 +15,17 @@ class Repo:
     path: Path | None = None
     github: str = ""
     branch: str = "main"
-    tests_path: str = ""
+    tests_path: str | tuple[str, ...] = ()
+    own_tests: str = "optional"
     setup_command: str = ""
     internet: str = "packages"
     allowed_sites: tuple[str, ...] = ()
 
     def __post_init__(self):
+        paths = [self.tests_path] if isinstance(self.tests_path, str) else self.tests_path
+        object.__setattr__(self, "tests_path", tuple(p for p in paths if p))
+        if self.own_tests not in ("optional", "required"):
+            raise ValueError(f"own_tests must be optional or required, not '{self.own_tests}'")
         if bool(self.path) == bool(self.github):
             raise ValueError("a repo needs either path or github, not both")
         if self.github and not re.fullmatch(r"[A-Za-z0-9-]+/(?!\.{1,2}$)[A-Za-z0-9._-]+", self.github):
@@ -62,12 +67,21 @@ class Config:
     github_api: str = "https://api.github.com"
     github_web: str = "https://github.com"
     model_url: str = "http://127.0.0.1:8000/v1/models"
+    default_repo: str = ""
     repos: dict[str, Repo] = field(default_factory=dict)
 
 
 def load(path) -> Config:
     path = Path(path).resolve()
     raw = tomllib.loads(path.read_text())
+    # Your own repos and default can live in config.local.toml, which git ignores.
+    local = path.with_name(path.stem + ".local.toml")
+    if local.exists():
+        mine = tomllib.loads(local.read_text())
+        if extra := mine.keys() - {"default_repo", "repos"}:
+            raise ValueError(f"{local.name} may only set default_repo and repos, not {', '.join(sorted(extra))}")
+        raw["default_repo"] = mine.get("default_repo", raw.get("default_repo", ""))
+        raw["repos"] = {**raw.get("repos", {}), **mine.get("repos", {})}
     values = {**raw.get("server", {}), **raw.get("limits", {}), **raw.get("sandbox", {})}
     # Relative paths are relative to the config file, not the current folder.
     values["data_dir"] = path.parent / values.get("data_dir", "data")
@@ -76,4 +90,7 @@ def load(path) -> Config:
         name: Repo(**{**r, **({"path": path.parent / Path(r["path"]).expanduser()} if "path" in r else {})})
         for name, r in raw.get("repos", {}).items()
     }
+    values["default_repo"] = raw.get("default_repo", "")
+    if values["default_repo"] and values["default_repo"] not in values["repos"]:
+        raise ValueError(f"default_repo is '{values['default_repo']}', but there is no such repo")
     return Config(**values)

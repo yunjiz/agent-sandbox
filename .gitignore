@@ -1,5 +1,6 @@
 jobs/
 data/
+config.local.toml
 examples/
 image/opencode
 .venv/

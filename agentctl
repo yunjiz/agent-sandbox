@@ -80,7 +80,7 @@ p = argparse.ArgumentParser(description="Send coding jobs to the dispatcher.")
 p.add_argument("--config", default=ROOT / "config.toml")
 s = p.add_subparsers(dest="cmd", required=True)
 a = s.add_parser("submit", help="queue a job")
-a.add_argument("repo"); a.add_argument("task")
+a.add_argument("words", nargs="+", metavar="[repo] task", help="without a repo, the default one is used")
 a.add_argument("--timeout", type=int, help="seconds"); a.add_argument("--key", help="idempotency key")
 a.add_argument("--watch", action="store_true", help="follow it until it finishes")
 s.add_parser("list", help="recent jobs")
@@ -105,8 +105,11 @@ except FileNotFoundError:
     sys.exit("no API token yet: start the dispatcher first")
 
 if args.cmd == "submit":
-    job = call("/jobs", {"repo": args.repo, "task": args.task, "timeout_s": args.timeout, "idempotency_key": args.key})
-    print("job", job["id"], job["status"])
+    if len(args.words) > 2:
+        sys.exit("put the task in quotes: ./agentctl submit [repo] \"task\"")
+    *repo, task = args.words
+    job = call("/jobs", {"repo": repo[0] if repo else None, "task": task, "timeout_s": args.timeout, "idempotency_key": args.key})
+    print("job", job["id"], job["status"], "in", job["repo"])
     sys.exit(watch(job["id"]) if args.watch else 0)
 elif args.cmd == "watch":
     sys.exit(watch(args.id))

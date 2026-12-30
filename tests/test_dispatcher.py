@@ -280,6 +280,7 @@ def test_api_rules(server):
         return e.value.code
     assert code("/jobs", token="wrong") == 401
     assert code("/jobs", {"repo": "/etc", "task": "x"}) == 400
+    assert code("/jobs", {"task": "x"}) == 400, "there is no default repo here"
     assert code("/jobs", {"repo": "demo", "task": ""}) == 422
     assert code("/jobs/nope") == 404
     first = server.submit("nothing", idempotency_key="k")
