@@ -3,6 +3,7 @@ import json
 import os
 import re
 import signal
+import sqlite3
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -44,7 +45,8 @@ class FakeGitHub:
                     p = fake.pulls[int(m[1]) - 1]
                     return self.answer(200, {**p, "head": {"ref": p["head"], "repo": {"full_name": "me/demo"}}})
                 if m := re.match(r"/repos/me/demo/issues/(\d+)/comments\?", self.path):
-                    return self.answer(200, [c for n, c in fake.comments if n == int(m[1])])
+                    page = int(re.search(r"[?&]page=(\d+)", self.path)[1]) if "&page=" in self.path else 1
+                    return self.answer(200, [c for n, c in fake.comments if n == int(m[1])][100 * (page - 1):100 * page])
                 self.answer(200, [p for p in fake.pulls if f"head=me%3A{p['head'].replace('/', '%2F')}&" in self.path])
 
             def do_POST(self):
@@ -305,6 +307,19 @@ def test_push_races_and_retries(hub):
     pull["state"] = "closed"
     assert "merged or closed" in hub.server.call(f"/jobs/{late['id']}/pr", method="POST")["pr_error"]
     assert log(hub, pull["head"])[0] == "add later.txt"
+
+
+def test_updates_are_explained_once_on_a_busy_pull_request(hub):
+    first = hub.server.wait(hub.server.submit("good"))
+    hub.fake.comments += [(1, {"body": "chatter"})] * 250
+    job = follow(hub, first, "more")
+    assert len(hub.fake.comments) == 251
+    db = sqlite3.connect(hub.server.folder / "data/jobs.db", timeout=10)
+    db.execute("UPDATE jobs SET pr_url=NULL WHERE id=?", (job["id"],))  # as if it stopped just before saving
+    db.commit()
+    db.close()
+    assert hub.server.call(f"/jobs/{job['id']}/pr", method="POST")["pr_url"]
+    assert len(hub.fake.comments) == 251
 
 
 def test_github_being_down_does_not_lose_the_pull_request(hub):

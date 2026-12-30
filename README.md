@@ -48,7 +48,8 @@ request; if anything looks doubtful, such as edited tests, it is opened as a dra
 failed the tests, or after an error, `./agentctl pr ID` opens one. Nothing is merged for you.
 
 A follow-up adds one commit and a comment to the open pull request, and keeps any commits you
-pushed to it. If its result is doubtful, the pull request becomes a draft until you mark it ready. After
+pushed to it. If its result is doubtful, the pull request becomes a draft until you mark it ready
+(or, where GitHub has no drafts, its title starts with "[Check carefully]" until you remove that). After
 a merge or close, a follow-up starts from the newest code and opens a new pull request. If its
 tests fail, the pull request is left alone, and the next follow-up continues from the failed attempt.
 

@@ -5,6 +5,7 @@ import shutil
 import signal
 import sqlite3
 import urllib.error
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
@@ -182,6 +183,16 @@ def test_api_rules_for_follow_ups(server):
     assert code(first) == 409, "one at a time in each thread"
     assert code(first, idempotency_key="k") == 409
     assert server.wait(second)["parent_id"] == first
+    # Also when many different requests arrive at the same moment.
+    def attempt(i):
+        try:
+            return server.submit(f"nothing {i}", parent_id=second)
+        except urllib.error.HTTPError as e:
+            return e.code
+    with ThreadPoolExecutor(20) as pool:
+        answers = list(pool.map(attempt, range(20)))
+    assert answers.count(409) == 19, answers
+    server.wait(next(a for a in answers if a != 409))
     job = server.call("/jobs", {"task": "nothing", "parent_id": second})
     assert job["repo"] == "demo", "the repo is the parent's"
     server.wait(job["id"])

@@ -132,7 +132,11 @@ class Engine:
         return job, created
 
     def working_on(self, thread_id):
-        """The unfinished job in a thread, if any. Two at once would get in each other's way."""
+        """The unfinished job in a thread, if any. Two at once would get in each other's way.
+
+        Call this and submit() without an await or yield in between. The dispatcher is one process
+        with one event loop, so no other request can then slip in.
+        """
         return next((j for j in self.store.thread(thread_id) if j["finished_at"] is None and j["kind"] != "review"), None)
 
     def cancel(self, job_id):

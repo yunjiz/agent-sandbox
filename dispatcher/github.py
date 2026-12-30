@@ -236,8 +236,13 @@ class GitHub:
         marker = f"<!-- agent-sandbox job {job['id']} -->"
         since = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(job["created_at"]))
         path = f"/repos/{repo}/issues/{number}/comments"
-        if not any(marker in (c.get("body") or "") for c in self.request("GET", f"{path}?per_page=100&since={since}")):
-            self.request("POST", path, {"body": f"{marker}\n{body}"})
+        page, found = 1, [None] * 100
+        while len(found) == 100:
+            found = self.request("GET", f"{path}?per_page=100&since={since}&page={page}")
+            if any(marker in (c.get("body") or "") for c in found):
+                return
+            page += 1
+        self.request("POST", path, {"body": f"{marker}\n{body}"})
 
     def _open(self, repo, branch, name, heading, body, draft):
         owner = repo.split("/")[0]

@@ -83,6 +83,10 @@ def test_replies_continue_the_job(server):
         assert "still working on job" in say(server, "something else entirely now", history)
         assert "in total" in a.result() and "in total" in b.result()
     assert len(server.call("/jobs")) == 3
+    # Different replies at the same moment: one starts, the others are told to wait.
+    with ThreadPoolExecutor(8) as pool:
+        answers = list(pool.map(lambda i: say(server, f"more {i}", history), range(8)))
+    assert sum("still working on job" in a for a in answers) == 7 and len(server.call("/jobs")) == 4, answers
     say(server, "/new nothing at all, but unrelated", history)
     assert server.call("/jobs")[0]["parent_id"] is None
 

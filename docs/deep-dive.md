@@ -237,7 +237,7 @@ Planning began on December 29, 2026. The system was built on December 30 as a ba
 | PR 4 | Default shared repo and new projects | 75 |
 | PR 5 | Chat access from Open WebUI | 80 |
 | PR 7 | Linked jobs and saved conversations, the groundwork for follow-ups | 88 |
-| PR 8 | Follow-ups in the same chat and pull request | 104 |
+| PR 8 | Follow-ups in the same chat and pull request | 105 |
 
 ### Problems found along the way
 
@@ -252,13 +252,13 @@ Planning began on December 29, 2026. The system was built on December 30 as a ba
 
 ## 13. Tests and results
 
-**104 automated tests** run in about a minute. Most start a real dispatcher and real containers, but replace the AI with a scripted agent that behaves badly on demand: it lies, cheats on tests, hangs, floods the disk, forges results or crashes. That makes failures repeatable, which a real model would not. GitHub is replaced by a stand-in.
+**105 automated tests** run in about a minute. Most start a real dispatcher and real containers, but replace the AI with a scripted agent that behaves badly on demand: it lies, cheats on tests, hangs, floods the disk, forges results or crashes. That makes failures repeatable, which a real model would not. GitHub is replaced by a stand-in.
 
 | Test file | Tests | Covers |
 |---|---|---|
 | test_dispatcher.py | 27 | Job endings, limits, cancelling, restarts, API rules |
 | test_internet.py | 22 | Private addresses, allowlist tricks, expired access |
-| test_github.py | 25 | Pull requests, follow-ups, drafts, retries, blocked workflow changes |
+| test_github.py | 26 | Pull requests, follow-ups, drafts, retries, blocked workflow changes |
 | test_monorepo.py | 6 | New projects, protected check script |
 | test_chat.py | 6 | Replies that continue a job, hidden requests, separate keys |
 | test_threads.py | 13 | Older databases, linked jobs, continued conversations and work, unsafe session files |
