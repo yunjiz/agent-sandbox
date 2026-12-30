@@ -4,7 +4,7 @@ Sends coding tasks to OpenCode and a local Qwen4 model. Every job runs in its ow
 disposable container, and its result is re-tested before it counts as a success.
 
 ```
-agentctl / API -> dispatcher -> SQLite queue -> sandbox (OpenCode) -> model proxy -> vLLM
+agentctl / Open WebUI -> dispatcher -> SQLite queue -> sandbox (OpenCode) -> model proxy -> vLLM
                       |                                         '-> package proxy -> npm, PyPI
                       |                                         '-> internet proxy -> websites (optional)
                       '-> clean sandbox, packages only: original tests -> verdict -> GitHub pull request (optional)
@@ -69,6 +69,22 @@ Each project lives in `projects/<name>/`. Agents get their rules from the templa
 `check.sh` tests only the projects a job changed. A new project has no earlier tests to protect it, so
 `own_tests = "required"` makes the job fail unless the agent wrote tests and they pass.
 
+### Open WebUI
+Turn it on in `config.local.toml`, then restart the dispatcher:
+```toml
+[chat]
+enabled = true
+```
+In Open WebUI, go to Admin Panel > Settings > Connections and add an OpenAI-compatible connection:
+- URL: `http://host.docker.internal:8091/v1`
+- Key: the contents of `data/chat-key`
+
+Then choose the `coding-agent` model and describe a task. Send `help` to see the other commands.
+Closing the chat, or pressing stop, does not stop the job; send `cancel` for that.
+
+**Anyone who can use this model in Open WebUI can start jobs and open pull requests.** Keep the model
+private to people you trust. If Open WebUI is on the internet, put a second login in front of it.
+
 ### Internet access
 Set `internet` for a repo in `config.toml`. `agentctl sites ID` lists the sites a job used or tried.
 
@@ -91,6 +107,7 @@ The check never gets this access, so tests that need a live website will fail th
 | `dispatcher/github.py` | Fetches code and opens pull requests; the only user of the GitHub token |
 | `proxy/packages.conf` | Read-only npm and PyPI mirrors |
 | `proxy/internet.py` | Optional access to websites, per job |
+| `dispatcher/chat.py` | Makes jobs available as a chat model |
 | `image/run-task.sh` | What happens inside a sandbox |
 
 ## How a job ends
@@ -119,8 +136,11 @@ The check never gets this access, so tests that need a live website will fail th
 - **The agent never sees the GitHub token.** The dispatcher pushes exactly the files that were tested,
   as one commit on a new branch. It never forces a push, never touches `main`, and refuses changes
   to `.github/`, because workflows run with the repo's secrets.
-- **Agent text is shown, not trusted.** In pull requests it sits in a code block, so it cannot
-  mention people, close issues or load images.
+- **Agent text is shown, not trusted.** In pull requests and chats it is shown as code, so it
+  cannot mention people, close issues or load images.
+- **The chat has its own key and address.** They only allow chatting, and the address is reachable by
+  containers on this machine, not by your network. The hidden requests chat apps send for titles and
+  tags never start a job.
 - **Restarts do not lose work.** Sandboxes run apart from the dispatcher, which reconnects to
   them. If one is gone, the job is retried up to `max_attempts`.
 - **Jobs wait instead of failing** when memory is low or the model is down.

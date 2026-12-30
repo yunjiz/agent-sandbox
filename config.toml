@@ -3,6 +3,13 @@ host = "127.0.0.1"          # private to this machine
 port = 8090
 data_dir = "data"           # queue database, API token and job results
 
+# Lets Open WebUI send jobs. 172.17.0.1 is reachable by this machine's containers, not
+# your network. Anyone who can use the model in Open WebUI can start jobs.
+[chat]
+enabled = false             # turn on in config.local.toml
+host = "172.17.0.1"
+port = 8091
+
 [limits]
 max_running = 2             # jobs at the same time
 memory = "4g"               # per sandbox
@@ -25,7 +32,8 @@ package_proxy = "agent-package-proxy"
 internet_proxy = "agent-internet-proxy" # only needed by repos with more internet access
 model_url = "http://127.0.0.1:8000/v1/models"
 
-# Your own repos can go in config.local.toml instead, which git ignores. It can also set
+# Your own repos can go in config.local.toml instead, which git ignores. It can also change
+# [chat] and set
 #   default_repo = "name"      # used when a job names no repo
 #
 # Only repos listed here can be used. tests_path is restored to the original
