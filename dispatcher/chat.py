@@ -12,7 +12,7 @@ import uuid
 
 from . import results
 from .github import clean, fence, fence_inline
-from .store import ACTIVE, FINISHED
+from .store import FINISHED
 
 MODEL = "coding-agent"
 JOB_ID = r"\d{8}-\d{6}-[0-9a-f]{6}"
@@ -92,7 +92,7 @@ class Chat:
             repo = current["repo"]
         # Sending the same message twice follows the first job instead of starting another.
         same = next((j for j in self.store.list(limit=100) if (j["repo"], j["task"], j["parent_id"]) == (repo, task, parent)
-                     and j["status"] in ("queued", *ACTIVE)), None)
+                     and self.store.latest(j)["finished_at"] is None), None)
         if same:
             async for piece in self._status(same):
                 yield piece
@@ -117,21 +117,25 @@ class Chat:
         for m in reversed(messages):
             if m.get("role") == "assistant" and (found := re.match(rf"Job `({JOB_ID})`", text_of(m))):
                 if job := self.store.get(found[1]):
-                    return job
+                    return self.store.latest(job)
         return None
 
     def _list(self):
-        rows = [f"- `{j['id']}` {j['status']}, {j['repo']}: {fence_inline(j['task'][:80])}"
+        rows = [f"- `{j['id']}` {j['status']}, {j['repo']}: "
+                + (f"automatic repair of `{j['parent_id']}`" if j["repair"] else fence_inline(j["task"][:80]))
                 + (f" [pull request]({j['pr_url']})" if j["pr_url"] else "") for j in self.store.list(limit=10)]
         return "\n".join(rows) or "No jobs yet."
 
     async def _status(self, job):
-        """Follows a job until it ends."""
-        job_id, shown, last, quiet = job["id"], 0, None, time.monotonic()
+        """Follows a job, and any automatic repairs of it, until it ends."""
+        job_id, shown, last, quiet, noted = job["id"], 0, None, time.monotonic(), False
         yield f"Job `{job_id}` in **{job['repo']}**" + (f", continuing `{job['parent_id']}`" if job["parent_id"] else "") + "\n\n"
         while True:
             job = self.store.get(job_id)
             new = ""
+            if job["start_note"] and not noted:
+                noted = True
+                new += f"- {fence_inline(job['start_note'])}\n"
             if job["status"] != last:
                 last = job["status"]
                 new += {"queued": "- Waiting to start\n", "running": "- Working\n", "verifying": "- Checking the result in a clean sandbox\n",
@@ -144,6 +148,11 @@ class Chat:
                 new += "".join(f"  - {fence_inline(p[:160])}\n" for p in progress[shown:])
                 shown = len(progress)
             if job["status"] in FINISHED:
+                if following := self.store.repaired_by(job):
+                    yield new + (f"- The tests failed. Attempt {following['repair'] + 1} of {self.c.max_repairs + 1}, "
+                                 f"as job `{following['id']}`\n")
+                    job_id, shown, last, noted = following["id"], 0, None, False
+                    continue
                 yield new + "\n" + self._result(job)
                 return
             if new or time.monotonic() - quiet > KEEPALIVE_S:
@@ -153,7 +162,10 @@ class Chat:
 
     @staticmethod
     def _result(job):
-        parts = [f"{ICONS.get(job['status'], '⚠️')} **{job['status'].replace('_', ' ').capitalize()}**"]
+        parts = [f"{ICONS.get(job['status'], '⚠️')} **{job['status'].replace('_', ' ').capitalize()}**"
+                 + (f" after {job['repair'] + 1} attempts" if job["repair"] else "")]
+        if job["repair"] and job["status"] == "no_changes":
+            parts.append(f"The agent changed nothing more, so the tests still fail as in job `{job['parent_id']}`.")
         if job["pr_url"]:
             parts.append(f"**[Review the pull request]({job['pr_url']})**")
         elif job["pr_error"]:
@@ -186,17 +198,20 @@ class Chat:
         yield f"Job `{job['id']}`\n\n" + ("\n\n".join(parts) or "There is no output yet.")
 
     async def _cancel(self, job):
+        job = self.store.latest(job)
         if job["status"] in FINISHED:
             yield f"Job `{job['id']}` had already finished: {job['status']}."
         else:
-            self.engine.cancel(job["id"])
-            yield f"Job `{job['id']}` is being cancelled."
+            yield f"Job `{self.engine.cancel(job['id'])['id']}` is being cancelled."
 
     async def _pr(self, job):
         yield f"Job `{job['id']}`\n\n"
         if not job["pr_url"]:
             if job["status"] not in ("succeeded", "tests_failed"):
                 yield f"It is '{job['status']}', so there is nothing to publish."
+                return
+            if busy := self.engine.working_on(job["thread_id"]):
+                yield f"Job `{busy['id']}` is still working on this. Wait for it, or cancel it first."
                 return
             await self.engine.publish(job, passed=job["status"] == "succeeded")
             job = self.store.get(job["id"])

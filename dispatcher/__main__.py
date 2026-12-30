@@ -112,7 +112,8 @@ def create_app(cfg):
         deadline = time.monotonic() + wait_s
         while (j := find(job_id))["status"] not in FINISHED and time.monotonic() < deadline:
             await asyncio.sleep(0.5)
-        return j
+        following = state["engine"].store.repaired_by(j)
+        return {**j, "repaired_by": following and following["id"]}
 
     @app.post("/jobs/{job_id}/cancel")
     async def cancel(job_id: str):
@@ -127,6 +128,8 @@ def create_app(cfg):
             return job
         if job["status"] not in ("succeeded", "tests_failed"):
             raise HTTPException(409, f"a job that is '{job['status']}' has nothing to publish")
+        if busy := state["engine"].working_on(job["thread_id"]):
+            raise HTTPException(409, f"job {busy['id']} is still working on this")
         await state["engine"].publish(job, passed=job["status"] == "succeeded")
         return find(job_id)
 

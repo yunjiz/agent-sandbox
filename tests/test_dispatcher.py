@@ -45,7 +45,7 @@ class Server:
 
     def configure(self, model_url="http://127.0.0.1:8000/v1/models", test_command="sh tests/check.sh",
                   setup_command="", repo="", source='path = "repo"', sandbox="", **limits):
-        limits = {"max_running": 2, "memory": "256m", "cpus": 1, "min_free_memory_gb": 1, **limits}
+        limits = {"max_running": 2, "memory": "256m", "cpus": 1, "min_free_memory_gb": 1, "max_repairs": 0, **limits}
         text = f'[server]\nport = {self.port}\n[limits]\n'
         text += "".join(f"{k} = {json.dumps(v)}\n" for k, v in limits.items())
         text += (f'[sandbox]\ninstance = "{self.instance}"\nimage = "{IMAGE}"\ninternet_dir = "{INTERNET_DIR}"\nmodel_url = "{model_url}"\n'

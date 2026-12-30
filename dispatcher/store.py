@@ -9,6 +9,7 @@ import sqlite3
 import statistics
 import time
 import uuid
+from contextlib import contextmanager
 
 ACTIVE = ("running", "verifying", "publishing")
 FINISHED = ("succeeded", "tests_failed", "no_changes", "failed", "timed_out", "stuck", "cancelled")
@@ -43,6 +44,8 @@ ADDED = {
     "kind": "TEXT NOT NULL DEFAULT 'code'",  # one of KINDS
     "base_commit": "TEXT",                   # the original code, which results are checked against
     "pr_branch": "TEXT",                     # set if this job adds to a pull request that was already open
+    "repair": "INTEGER NOT NULL DEFAULT 0",  # 0: you asked for it. 1, 2...: automatic repair of its parent
+    "start_note": "TEXT",                    # for you: why a follow-up did not build on the earlier work
 }
 KINDS = ("code", "plan", "review")
 
@@ -72,6 +75,17 @@ class Store:
             self.update(r["id"], pr_number=pr_number(r["pr_url"]))
         self.db.execute("CREATE INDEX IF NOT EXISTS jobs_by_thread ON jobs(thread_id, created_at)")
 
+    @contextmanager
+    def together(self):
+        """Saves several changes at once, so a crash keeps all of them or none."""
+        self.db.execute("BEGIN IMMEDIATE")
+        try:
+            yield
+        except BaseException:
+            self.db.execute("ROLLBACK")
+            raise
+        self.db.execute("COMMIT")
+
     @staticmethod
     def _dict(row):
         if row is None:
@@ -81,7 +95,7 @@ class Store:
         job["cancel_requested"] = bool(job["cancel_requested"])
         return job
 
-    def add(self, repo, task, timeout_s, key=None, parent_id=None, kind="code"):
+    def add(self, repo, task, timeout_s, key=None, parent_id=None, kind="code", repair=0):
         """Returns (job, created). A repeated key returns the first job instead."""
         if kind not in KINDS:
             raise ValueError(f"unknown kind of job: {kind}")
@@ -96,9 +110,9 @@ class Store:
             raise ValueError(f"no such job: {parent_id}")
         job_id = time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6]
         self.db.execute(
-            "INSERT INTO jobs(id,repo,task,timeout_s,idempotency_key,status,created_at,parent_id,thread_id,kind) "
-            "VALUES(?,?,?,?,?,'queued',?,?,?,?)",
-            (job_id, repo, task, timeout_s, key, time.time(), parent_id, parent["thread_id"] if parent else job_id, kind))
+            "INSERT INTO jobs(id,repo,task,timeout_s,idempotency_key,status,created_at,parent_id,thread_id,kind,repair) "
+            "VALUES(?,?,?,?,?,'queued',?,?,?,?,?)",
+            (job_id, repo, task, timeout_s, key, time.time(), parent_id, parent["thread_id"] if parent else job_id, kind, repair))
         return self.get(job_id), True
 
     def get(self, job_id):
@@ -117,6 +131,22 @@ class Store:
         rows = self.db.execute("SELECT * FROM jobs WHERE thread_id=? ORDER BY created_at, rowid", (thread_id,))
         return [self._dict(r) for r in rows]
 
+    def repaired_by(self, job):
+        """The automatic repair of this job, if there is one."""
+        return self._dict(self.db.execute("SELECT * FROM jobs WHERE parent_id=? AND repair>0", (job["id"],)).fetchone())
+
+    def latest(self, job):
+        """The newest attempt at the same request: the last automatic repair, or the job itself."""
+        while following := self.repaired_by(job):
+            job = following
+        return job
+
+    def request(self, job):
+        """The job you asked for, which this one may be an automatic repair of."""
+        while job["repair"]:
+            job = self.get(job["parent_id"])
+        return job
+
     def next_queued(self):
         return self._dict(self.db.execute(
             "SELECT * FROM jobs WHERE status='queued' ORDER BY created_at, rowid LIMIT 1").fetchone())
@@ -134,7 +164,14 @@ class Store:
         return [r["id"] for r in self.db.execute("SELECT id FROM jobs WHERE finished_at < ?", (cutoff,))]
 
     def stats(self):
-        jobs = [self._dict(r) for r in self.db.execute("SELECT * FROM jobs")]
+        """Counts jobs, and requests: a request succeeds if the last of its attempts does."""
+        jobs = [self._dict(r) for r in self.db.execute("SELECT * FROM jobs WHERE kind!='review'")]
+        repairs = {j["parent_id"]: j for j in jobs if j["repair"]}
+
+        def last(job):
+            while job["id"] in repairs:
+                job = repairs[job["id"]]
+            return job
 
         def summarise(group):
             # Cancelled jobs say nothing about the agent, so they are left out of the rate.
@@ -144,7 +181,13 @@ class Store:
             counts = {}
             for j in group:
                 counts[j["status"]] = counts.get(j["status"], 0) + 1
+            ends = [last(j) for j in group if not j["repair"]]
+            ends = [j for j in ends if j["status"] in FINISHED and j["status"] != "cancelled"]
+            good = [j for j in ends if j["status"] == "succeeded"]
             return {
+                "requests": sum(not j["repair"] for j in group),
+                "request_success_rate": round(len(good) / len(ends), 3) if ends else None,
+                "requests_repaired": sum(j["repair"] > 0 for j in good),
                 "jobs": len(group), "by_status": counts,
                 "success_rate": round(len(won) / len(judged), 3) if judged else None,
                 "median_agent_seconds": round(statistics.median(seconds), 1) if seconds else None,

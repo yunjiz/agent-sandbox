@@ -55,6 +55,7 @@ class Config:
     max_output_mb: int = 200
     min_free_memory_gb: float = 6
     max_attempts: int = 2
+    max_repairs: int = 2
     keep_days: float = 30
     instance: str = "agent"
     image: str = "agent-sandbox:latest"
@@ -71,6 +72,10 @@ class Config:
     chat_port: int = 8091
     default_repo: str = ""
     repos: dict[str, Repo] = field(default_factory=dict)
+
+    def __post_init__(self):
+        if type(self.max_repairs) is not int or not 0 <= self.max_repairs <= 10:
+            raise ValueError(f"max_repairs must be a number from 0 to 10, not {self.max_repairs!r}")
 
 
 def load(path) -> Config:

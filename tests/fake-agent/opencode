@@ -11,7 +11,19 @@ case "$1 $2" in
 esac
 echo '{"type":"step_start","sessionID":"ses_fake1"}'
 echo "$t" >>$memory
+# What it does when told that the tests failed depends on the first request.
+tries=$(grep -c '^The tests failed after' $memory)
 case "$t" in
+  "The tests failed after"*) step
+            case "$(grep -m1 '^heals\|^gives up' $memory)" in
+              heals) echo fixed >app.txt;;
+              "heals late") echo "$tries" >>b.txt; if [ "$tries" -ge 2 ]; then echo fixed >app.txt; fi;;
+              "gives up") say "the tests are wrong";;
+              "heals slowly") for i in 1 2 3 4 5 6; do step; sleep 1; done; echo fixed >app.txt;;
+              *) echo "$tries" >>b.txt; say "$(tr '\n"\\' '   ' <<<"$t")";;
+            esac;;
+  heals*|"gives up") echo wrong >app.txt; step; say "all tests pass";;
+  instructions) echo fixed >app.txt; say "$(tr '\n"\\' '   ' <~/.config/opencode/AGENTS.md)";;
   good)    echo fixed >app.txt; step; say "all done";;
   slowgood*) for i in 1 2 3 4 5 6; do step; sleep 1; done; echo fixed >app.txt;;
   slowmore) for i in 1 2 3 4 5 6; do step; sleep 1; done; echo "$t" >>b.txt;;

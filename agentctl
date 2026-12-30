@@ -33,6 +33,10 @@ def show(job):
     if job["agent_seconds"] is not None:
         print(f"  agent: {job['agent_seconds']}s, {job['steps']} steps, {job['tool_calls']} tool calls, "
               f"{job['input_tokens']} in / {job['output_tokens']} out tokens")
+    if job["repair"]:
+        print(f"  automatic repair {job['repair']} of {job['parent_id']}")
+    if job["start_note"]:
+        print("  note:", clean(job["start_note"]))
     for w in job["warnings"]:
         print("  WARNING:", clean(w))
     if job["detail"]:
@@ -72,6 +76,10 @@ def watch(job_id):
             if last == "queued" and (why := call("/health")["waiting_reason"]):
                 print("  waiting:", why)
         if job["status"] in FINISHED:
+            if job["repaired_by"]:
+                job_id, shown, last = job["repaired_by"], 0, None
+                print("the tests failed; trying to repair it as job", job_id)
+                continue
             show(job)
             return 0 if job["status"] == "succeeded" else 1
 
@@ -117,7 +125,8 @@ elif args.cmd == "watch":
     sys.exit(watch(args.id))
 elif args.cmd == "list":
     for j in call("/jobs"):
-        print(f"{j['id']}  {j['status']:<12} {j['repo']:<16} {clean(j['task'])[:60]!r}")
+        print(f"{j['id']}  {j['status']:<12} {j['repo']:<16} "
+              + (f"repair of {j['parent_id']}" if j["repair"] else repr(clean(j["task"])[:60])))
 elif args.cmd == "status":
     show(call(f"/jobs/{args.id}"))
 elif args.cmd in ("diff", "log"):

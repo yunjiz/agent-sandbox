@@ -23,6 +23,12 @@ log = logging.getLogger("dispatcher")
 GRACE_S = 180         # extra time around the agent's own timeout to load its session and export its work
 VERIFY_TIMEOUT_S = 600
 PATCH_LIMIT = 5_000_000
+REPAIR = """The tests failed after your changes. Find the cause and fix it, then run them again. Do not weaken the tests.
+If the tests themselves are wrong, or the cause is outside this repo, change nothing and explain it.
+
+Command: {command}
+The end of its output:
+{output}"""
 SEPARATOR = b"\n---PATCH---\n"
 
 LOAD_RESULT = """set -euo pipefail
@@ -140,12 +146,13 @@ class Engine:
         return next((j for j in self.store.thread(thread_id) if j["finished_at"] is None and j["kind"] != "review"), None)
 
     def cancel(self, job_id):
-        job = self.store.get(job_id)
+        """Also stops an automatic repair of this job, and prevents further ones."""
+        job = self.store.latest(self.store.get(job_id))
         if job["status"] == "queued":
-            self._finish(job_id, "cancelled")
+            self._finish(job["id"], "cancelled")
         elif job["finished_at"] is None:
-            self.store.update(job_id, cancel_requested=1)  # noticed within a second
-        return self.store.get(job_id)
+            self.store.update(job["id"], cancel_requested=1)  # noticed within a second
+        return self.store.get(job["id"])
 
     def folder(self, job) -> Path:
         return self.c.data_dir / "jobs" / job["id"] / f"attempt-{max(job['attempts'], 1)}"
@@ -322,7 +329,7 @@ class Engine:
             "run", "-d", "--name", self._name(job["id"]), "--network", self.c.network,
             *self._limits(), "--log-opt", "max-size=1m",
             "-e", f"JOB_ID={job['id']}", "-e", f"MODE={job['kind']}", "-e", f"AGENT_TIMEOUT={job['timeout_s']}",
-            "-e", f"SETUP_CMD={repo.setup_command}", "-e", f"SETUP_TIMEOUT={self.c.setup_timeout_s}", *internet,
+            "-e", f"SETUP_CMD={repo.setup_command}", "-e", f"TEST_CMD={repo.test_command}", "-e", f"SETUP_TIMEOUT={self.c.setup_timeout_s}", *internet,
             "-v", f"{folder}/in:/in:ro", "-v", f"{folder}/out:/out", self.c.image)
         if code:
             raise RuntimeError(f"could not start the sandbox: {out.decode(errors='replace')[-500:]}")
@@ -336,13 +343,13 @@ class Engine:
         agent starts from the earlier work, but its result is checked against the original
         code (base_commit). Otherwise it could weaken a test now and be judged by it later.
         """
-        bundle, earlier, note = folder / "in/repo.bundle", self._earlier(job), None
+        bundle, earlier, continued = folder / "in/repo.bundle", self._earlier(job), False
         if earlier:
             results.copy_session(self.folder(earlier) / "out", folder / "in")
             (folder / "in/history.txt").write_text(self._history(job))
-            note = await self._continue_code(job, repo, folder, earlier)
-        if earlier and note:
+            continued, note = await self._continue_code(job, repo, folder, earlier)
             (folder / "in/note.txt").write_text(note)
+        if continued:
             return
         if repo.github:
             base = await self.github.prepare(repo.github, repo.branch, bundle)
@@ -356,9 +363,6 @@ class Engine:
             _, heads = await self._exec("git", "bundle", "list-heads", str(bundle), "HEAD")
             base = heads.decode().split()[0]
         self.store.update(job["id"], base_commit=base, pr_branch=None, pr_number=None)
-        if earlier:
-            (folder / "in/note.txt").write_text(
-                "You are now on the newest version of the main branch. Your earlier changes are only in it if they were merged.")
 
     def _earlier(self, job):
         """The job this one continues, skipping any whose agent never ran, say because GitHub was down."""
@@ -374,13 +378,20 @@ class Engine:
         return "Earlier in this conversation:\n\n" + "\n\n".join(reversed(parts))
 
     async def _continue_code(self, job, repo, folder, earlier):
-        """Continues from the earlier work. Returns a note for the agent, or None to start afresh."""
+        """Continues from the earlier work if possible. Returns whether it did, and a note for the agent."""
         bundle, work = folder / "in/repo.bundle", folder / "work.git"
         number, pull, head = earlier["pr_number"], None, None
         if repo.github and number:
             pull = await self.github.pull(repo.github, number)
-            if not pull:
-                return None  # merged or closed: a new pull request from the newest code
+            if not self.github.may_add_to(repo.github, pull):  # start a new one from the newest code
+                fresh = "You are now on the newest version of the main branch."
+                if pull.get("merged_at"):
+                    self.store.update(job["id"], start_note=f"Pull request {number} was merged, so this starts from the newest code")
+                    return False, fresh + " Your earlier pull request was merged into it."
+                self.store.update(job["id"], start_note=f"Pull request {number} was closed without merging, so this starts "
+                                                        "from the newest code, without those changes")
+                return False, fresh + (" Your earlier pull request was closed without being merged, so those changes are not "
+                                       "in it and may not be wanted. Repeat them only if the new request needs them.")
         try:
             if pull:
                 branch = pull["head"]["ref"]
@@ -393,11 +404,11 @@ class Engine:
             old_head = (old / "base").read_text() if (old / "base").exists() else None
             if earlier["pr_url"] or pull and old_head != head or not (old / "in/repo.bundle").exists():
                 if pull:
-                    return note if earlier["pr_url"] else (
+                    return True, note if earlier["pr_url"] else (
                         note + " Your last changes were not added to it, so make them again if they are still needed.")
                 self.store.update(job["id"], warnings=[
                     "The earlier result is no longer available, so this started from the newest code."])
-                return None
+                return False, "You are now on the newest version of the main branch, without your earlier changes."
             shutil.rmtree(work, ignore_errors=True)
             await github.git(work, "init", "-q", "--bare")
             await github.git(work, "fetch", "-q", "--no-tags", str(old / "in/repo.bundle"),
@@ -422,7 +433,7 @@ class Engine:
             self.store.update(job["id"], base_commit=base)
             if repo.github and not pull:
                 (folder / "base").write_text(old_head or base)
-            return "Your earlier changes are in place."
+            return True, "Your earlier changes are in place."
         finally:
             shutil.rmtree(work, ignore_errors=True)
 
@@ -509,6 +520,15 @@ class Engine:
         self.store.update(job_id, detail=detail, verify_seconds=round(time.time() - started, 1))
         if repo.github and not detail:
             return self.store.update(job_id, status="publishing")
+        # 91: the setup failed. 125: docker itself did. Neither is something the agent can fix by trying again.
+        if code and not timed_out and code not in (91, 125) and job["repair"] < self.c.max_repairs:
+            if self.store.get(job_id)["cancel_requested"]:
+                raise Cancelled
+            task = REPAIR.format(command=repo.test_command, output=github.clean(out.decode(errors="replace")).strip()[-6000:])
+            with self.store.together():
+                self.store.add(job["repo"], task, job["timeout_s"], f"repair:{job_id}", job_id, repair=job["repair"] + 1)
+                self._finish(job_id, "tests_failed", detail=detail)
+            return
         self._finish(job_id, "tests_failed" if detail else "succeeded", detail=detail)
 
     # ---- pull requests ----
@@ -520,6 +540,8 @@ class Engine:
             return
         self.publishing.add(job_id)
         try:
+            # An automatic repair is published as what you asked for, not as "the tests failed".
+            job = {**job, "task": self.store.request(job)["task"]}
             if not repo or not repo.github:
                 raise github.GitHubError("this repo has no github setting in config.toml")
             if not (folder / "base").exists():
