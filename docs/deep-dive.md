@@ -119,6 +119,7 @@ Sandboxes sit on internal Docker networks with no route to the internet or the h
 | Agent sandbox, `packages` (default) | Yes | Download only | No | No |
 | Agent sandbox, `allowlist` | Yes | Download only | Listed sites | No |
 | Agent sandbox, `full` | Yes | Download only | Any public site | No |
+| Research sandbox (contains no code) | Yes | Download only | Any public site | No |
 | Check sandbox, repo needs packages | No | Download only | No | No |
 | Check sandbox, other repos | No | No | No | No |
 
@@ -210,6 +211,17 @@ Open WebUI can talk to any service that looks like an OpenAI-style model, so the
 
 Closing the chat does not stop a job. The commands are `status`, `diff`, `log`, `cancel`, `pr`, `list`, `/new <task>` and `/repo <name> <task>`.
 
+### Research
+
+`research-agent` is a second model in the same connection. It answers questions from the web instead of changing code.
+
+- **Websites or code, never both.** A web page can contain text that tricks an agent. A coding agent has your code but, by default, no websites. A research agent has every public website but starts in an empty folder. It cannot be given a repo or continue a coding job, so there is no code to leak. The conversation itself could still leak.
+- **Same sandbox, shorter path.** Limits, recovery and follow-ups work as for coding jobs. The answer is the result, so there is no test, commit or pull request.
+- **Formatted, but disarmed.** Showing a long answer as code would be hard to read. So formatting is kept, while images, HTML and special code blocks are disabled, and links show their full address.
+- **Honest about sources.** The list of websites under each answer comes from the internet proxy, not from the agent. In its first real test Qwen4 called facts "confirmed" after reading only search results; the list made that visible, and clearer instructions fixed it in the next two tests.
+
+Searches go through Exa, an outside company, without a key. Your questions, as the agent words them, are visible to it.
+
 ## 10. Surviving failures
 
 | What goes wrong | What happens |
@@ -250,6 +262,7 @@ Planning began on December 29, 2026. The system was built on December 30 as a ba
 | PR 7 | Linked jobs and saved conversations, the groundwork for follow-ups | 88 |
 | PR 8 | Follow-ups in the same chat and pull request | 105 |
 | PR 9 | Automatic repairs | 125 |
+| Research | Web search and answers with sources | 150 |
 
 ### Problems found along the way
 
@@ -264,7 +277,7 @@ Planning began on December 29, 2026. The system was built on December 30 as a ba
 
 ## 13. Tests and results
 
-**125 automated tests** run in about a minute. Most start a real dispatcher and real containers, but replace the AI with a scripted agent that behaves badly on demand: it lies, cheats on tests, hangs, floods the disk, forges results or crashes. That makes failures repeatable, which a real model would not. GitHub is replaced by a stand-in.
+**150 automated tests** run in about two minutes. Most start a real dispatcher and real containers, but replace the AI with a scripted agent that behaves badly on demand: it lies, cheats on tests, hangs, floods the disk, forges results or crashes. That makes failures repeatable, which a real model would not. GitHub is replaced by a stand-in.
 
 | Test file | Tests | Covers |
 |---|---|---|
@@ -275,6 +288,7 @@ Planning began on December 29, 2026. The system was built on December 30 as a ba
 | test_chat.py | 6 | Replies that continue a job, hidden requests, separate keys |
 | test_repair.py | 20 | Repairs that work, give up, are cancelled or survive a restart |
 | test_threads.py | 13 | Older databases, linked jobs, continued conversations and work, unsafe session files |
+| test_research.py | 25 | Answers without code, separate kinds of jobs, hostile answers, restarts |
 | test_packages.py | 5 | Installs work, and 14 ways around the mirror do not |
 
 ### Real jobs with Qwen4

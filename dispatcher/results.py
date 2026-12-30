@@ -105,7 +105,7 @@ def parse_events(raw: bytes) -> dict:
                 out["tool_calls"] += 1
                 out["progress"].append(f"[{part.get('tool', 'tool')}] {str(what)[:200]}")
             elif kind == "text" and part.get("text"):
-                out["summary"] = str(part["text"])[:4000]
+                out["summary"] = str(part["text"])[:20_000]
                 out["progress"].append(str(part["text"])[:500])
             elif kind == "error":
                 out["error"] = json.dumps(event.get("error") or event)[:1000]

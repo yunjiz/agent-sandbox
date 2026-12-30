@@ -16,7 +16,7 @@ import urllib.request
 from pathlib import Path
 
 from . import github, results
-from .config import Config
+from .config import RESEARCH, SEARCH_SITE, Config
 from .store import Store, pr_number
 
 log = logging.getLogger("dispatcher")
@@ -154,6 +154,10 @@ class Engine:
             self.store.update(job["id"], cancel_requested=1)  # noticed within a second
         return self.store.get(job["id"])
 
+    def _repo(self, job):
+        """The settings for a job, or None if its repo was removed from the config."""
+        return RESEARCH if job["kind"] == "research" else self.c.repos.get(job["repo"])
+
     def folder(self, job) -> Path:
         return self.c.data_dir / "jobs" / job["id"] / f"attempt-{max(job['attempts'], 1)}"
 
@@ -197,7 +201,7 @@ class Engine:
         if free < self.c.min_free_memory_gb:
             return f"low memory: {free:.1f} GB available, {self.c.min_free_memory_gb} needed"
         proxies = [self.c.proxy, self.c.package_proxy]
-        if (repo := self.c.repos.get(job["repo"])) and repo.internet != "packages":
+        if (repo := self._repo(job)) and repo.internet != "packages":
             proxies.append(self.c.internet_proxy)
         if repo and repo.github:
             try:
@@ -311,12 +315,14 @@ class Engine:
             text = results.read_untrusted(folder / "out/agent.log", 1000, tail=True).decode(errors="replace")
             reason = "ran out of memory" if oom else seen["error"] or text.strip() or "no error message"
             return "failed", f"agent exited with code {exit_code}: {reason}"
+        if job["kind"] == "research":  # the answer is the result; there is no code to check
+            return ("succeeded", None) if seen["summary"] else ("failed", seen["error"] or "the agent gave no answer")
         if not results.is_regular_file(folder / "out/result.bundle"):
             return "no_changes", seen["error"] or "the agent finished without changing anything"
         return None
 
     async def _start_sandbox(self, job, folder):
-        repo = self.c.repos.get(job["repo"])
+        repo = self._repo(job)
         if not repo:
             raise RuntimeError(f"repo '{job['repo']}' is no longer in config.toml")
         shutil.rmtree(folder, ignore_errors=True)
@@ -325,6 +331,8 @@ class Engine:
         (folder / "in/task.txt").write_text(job["task"])
         await self._prepare_code(job, repo, folder)
         internet = self._open_internet(job["id"], repo) if repo.internet != "packages" else []
+        if repo.internet == "full" or SEARCH_SITE in repo.allowed_sites:
+            internet += ["-e", "SEARCH=1"]
         code, out = await self._docker(
             "run", "-d", "--name", self._name(job["id"]), "--network", self.c.network,
             *self._limits(), "--log-opt", "max-size=1m",
@@ -351,6 +359,8 @@ class Engine:
             (folder / "in/note.txt").write_text(note)
         if continued:
             return
+        if job["kind"] == "research":
+            return await self._empty_code(folder, bundle)
         if repo.github:
             base = await self.github.prepare(repo.github, repo.branch, bundle)
             (folder / "base").write_text(base)
@@ -363,6 +373,15 @@ class Engine:
             _, heads = await self._exec("git", "bundle", "list-heads", str(bundle), "HEAD")
             base = heads.decode().split()[0]
         self.store.update(job["id"], base_commit=base, pr_branch=None, pr_number=None)
+
+    async def _empty_code(self, folder, bundle):
+        work, who = folder / "work.git", {f"GIT_{a}_{b}": "agent-sandbox" for a in ("AUTHOR", "COMMITTER") for b in ("NAME", "EMAIL")}
+        await github.git(work, "init", "-q", "--bare")
+        tree = await github.git(work, "mktree")
+        await github.git(work, "update-ref", "refs/heads/main", await github.git(work, "commit-tree", tree, "-m", "Empty", env=who))
+        await github.git(work, "symbolic-ref", "HEAD", "refs/heads/main")
+        await github.git(work, "bundle", "create", "-q", str(bundle), "HEAD", "refs/heads/main")
+        shutil.rmtree(work)
 
     def _earlier(self, job):
         """The job this one continues, skipping any whose agent never ran, say because GitHub was down."""
@@ -379,6 +398,8 @@ class Engine:
 
     async def _continue_code(self, job, repo, folder, earlier):
         """Continues from the earlier work if possible. Returns whether it did, and a note for the agent."""
+        if job["kind"] == "research":
+            return False, "Your notes folder is empty again. Search again if the new question needs newer or further facts."
         bundle, work = folder / "in/repo.bundle", folder / "work.git"
         number, pull, head = earlier["pr_number"], None, None
         if repo.github and number:
@@ -470,7 +491,7 @@ class Engine:
     async def _verify(self, job):
         """Re-tests the result in clean sandboxes. The agent's word is not enough."""
         job_id, folder, started = job["id"], self.folder(job), time.time()
-        repo = self.c.repos.get(job["repo"])
+        repo = self._repo(job)
         if not repo:
             raise RuntimeError(f"repo '{job['repo']}' is no longer in config.toml")
         code, out, _ = await self._check(job, folder, EXPORT, {"TESTS": "\n".join(repo.tests_path)}, PATCH_LIMIT, tail=False)
@@ -535,7 +556,7 @@ class Engine:
 
     async def publish(self, job, passed):
         """Opens the pull request. A problem here is recorded but does not undo the result."""
-        job_id, folder, repo = job["id"], self.folder(job), self.c.repos.get(job["repo"])
+        job_id, folder, repo = job["id"], self.folder(job), self._repo(job)
         if job_id in self.publishing:
             return
         self.publishing.add(job_id)
