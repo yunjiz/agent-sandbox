@@ -131,6 +131,14 @@ class Engine:
         self._wake.set()
         return job, created
 
+    def working_on(self, thread_id):
+        """The unfinished job in a thread, if any. Two at once would get in each other's way.
+
+        Call this and submit() without an await or yield in between. The dispatcher is one process
+        with one event loop, so no other request can then slip in.
+        """
+        return next((j for j in self.store.thread(thread_id) if j["finished_at"] is None and j["kind"] != "review"), None)
+
     def cancel(self, job_id):
         job = self.store.get(job_id)
         if job["status"] == "queued":
@@ -308,24 +316,7 @@ class Engine:
         (folder / "in").mkdir(parents=True)
         (folder / "out").mkdir()
         (folder / "in/task.txt").write_text(job["task"])
-        # A follow-up continues the earlier conversation, if it was saved and is still there.
-        if parent := self.store.get(job["parent_id"]):
-            results.copy_session(self.folder(parent) / "out", folder / "in")
-        # The sandbox gets a copy of the committed code, never the repo itself.
-        if repo.github:
-            base = await self.github.prepare(repo.github, repo.branch, folder / "in/repo.bundle")
-            (folder / "base").write_text(base)
-        else:
-            _, branch = await self._exec("git", "-C", str(repo.path), "branch", "--show-current")
-            refs = ["HEAD", *branch.decode().split()]
-            code, out = await self._exec("git", "-C", str(repo.path), "bundle", "create", "-q",
-                                         str(folder / "in/repo.bundle"), *refs)
-            if code:
-                raise RuntimeError(f"could not copy the repo: {out.decode(errors='replace')[-500:]}")
-            _, heads = await self._exec("git", "bundle", "list-heads", str(folder / "in/repo.bundle"), "HEAD")
-            base = heads.decode().split()[0]
-        if not job["parent_id"]:
-            self.store.update(job["id"], base_commit=base)
+        await self._prepare_code(job, repo, folder)
         internet = self._open_internet(job["id"], repo) if repo.internet != "packages" else []
         code, out = await self._docker(
             "run", "-d", "--name", self._name(job["id"]), "--network", self.c.network,
@@ -335,6 +326,105 @@ class Engine:
             "-v", f"{folder}/in:/in:ro", "-v", f"{folder}/out:/out", self.c.image)
         if code:
             raise RuntimeError(f"could not start the sandbox: {out.decode(errors='replace')[-500:]}")
+
+    # ---- the code a job starts from ----
+
+    async def _prepare_code(self, job, repo, folder):
+        """Puts a copy of the committed code in the job's folder, never the repo itself.
+
+        A follow-up also gets the earlier conversation and work. Two commits matter then: the
+        agent starts from the earlier work, but its result is checked against the original
+        code (base_commit). Otherwise it could weaken a test now and be judged by it later.
+        """
+        bundle, earlier, note = folder / "in/repo.bundle", self._earlier(job), None
+        if earlier:
+            results.copy_session(self.folder(earlier) / "out", folder / "in")
+            (folder / "in/history.txt").write_text(self._history(job))
+            note = await self._continue_code(job, repo, folder, earlier)
+        if earlier and note:
+            (folder / "in/note.txt").write_text(note)
+            return
+        if repo.github:
+            base = await self.github.prepare(repo.github, repo.branch, bundle)
+            (folder / "base").write_text(base)
+        else:
+            _, branch = await self._exec("git", "-C", str(repo.path), "branch", "--show-current")
+            refs = ["HEAD", *branch.decode().split()]
+            code, out = await self._exec("git", "-C", str(repo.path), "bundle", "create", "-q", str(bundle), *refs)
+            if code:
+                raise RuntimeError(f"could not copy the repo: {out.decode(errors='replace')[-500:]}")
+            _, heads = await self._exec("git", "bundle", "list-heads", str(bundle), "HEAD")
+            base = heads.decode().split()[0]
+        self.store.update(job["id"], base_commit=base, pr_branch=None, pr_number=None)
+        if earlier:
+            (folder / "in/note.txt").write_text(
+                "You are now on the newest version of the main branch. Your earlier changes are only in it if they were merged.")
+
+    def _earlier(self, job):
+        """The job this one continues, skipping any whose agent never ran, say because GitHub was down."""
+        while job := self.store.get(job["parent_id"]):
+            if job["agent_seconds"] is not None:
+                return job
+
+    def _history(self, job):
+        """Earlier requests and answers, for when the conversation itself cannot be loaded."""
+        parts = []
+        while (job := self.store.get(job["parent_id"])) and len(parts) < 10:
+            parts.append(f"Request: {job['task'][:4000]}\nYour answer: {(job['summary'] or '(none)')[:2000]}\nResult: {job['status']}")
+        return "Earlier in this conversation:\n\n" + "\n\n".join(reversed(parts))
+
+    async def _continue_code(self, job, repo, folder, earlier):
+        """Continues from the earlier work. Returns a note for the agent, or None to start afresh."""
+        bundle, work = folder / "in/repo.bundle", folder / "work.git"
+        number, pull, head = earlier["pr_number"], None, None
+        if repo.github and number:
+            pull = await self.github.pull(repo.github, number)
+            if not pull:
+                return None  # merged or closed: a new pull request from the newest code
+        try:
+            if pull:
+                branch = pull["head"]["ref"]
+                base, head = await self.github.prepare_pull(repo.github, repo.branch, branch, bundle, work)
+                self.store.update(job["id"], base_commit=base, pr_branch=branch, pr_number=number)
+                (folder / "base").write_text(head)
+                note = "You are on the branch of the open pull request, which may have new commits by others."
+            # Work that was not published, for example because its tests failed.
+            old = self.folder(earlier)
+            old_head = (old / "base").read_text() if (old / "base").exists() else None
+            if earlier["pr_url"] or pull and old_head != head or not (old / "in/repo.bundle").exists():
+                if pull:
+                    return note if earlier["pr_url"] else (
+                        note + " Your last changes were not added to it, so make them again if they are still needed.")
+                self.store.update(job["id"], warnings=[
+                    "The earlier result is no longer available, so this started from the newest code."])
+                return None
+            shutil.rmtree(work, ignore_errors=True)
+            await github.git(work, "init", "-q", "--bare")
+            await github.git(work, "fetch", "-q", "--no-tags", str(old / "in/repo.bundle"),
+                             "HEAD:refs/old/base", "+refs/heads/*:refs/old/heads/*")
+            base = start = await github.git(work, "rev-parse", "refs/old/base")
+            for name in ("refs/old/heads/" + github.START.removeprefix("refs/heads/"), "refs/old/result"):
+                try:
+                    if name == "refs/old/result":  # made by the sandbox, so it may be anything
+                        if not results.copy_untrusted(old / "out/result.bundle", work / "result.bundle",
+                                                      self.c.max_output_mb * 1024**2):
+                            continue
+                        await github.git(work, "fetch", "-q", "--no-tags", str(work / "result.bundle"),
+                                         f"refs/heads/agent/{earlier['id']}:{name}")
+                    start = await github.git(work, "rev-parse", "-q", "--verify", name)
+                    if name == "refs/old/result" and earlier["status"] in ("timed_out", "failed"):
+                        # Never checked, so check it now even if the agent finds nothing left to do.
+                        (folder / "in/unchecked").touch()
+                except github.GitHubError:
+                    continue
+            bundle.unlink(missing_ok=True)
+            await github.pack(work, repo.branch, base, start, bundle)
+            self.store.update(job["id"], base_commit=base)
+            if repo.github and not pull:
+                (folder / "base").write_text(old_head or base)
+            return "Your earlier changes are in place."
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
 
     # ---- internet access ----
 
@@ -363,7 +453,8 @@ class Engine:
         blocked = results.parse_sites((self.folder(job) / "sites.jsonl").read_bytes())["blocked"]
         if blocked:
             names = ", ".join(list(blocked)[:10])
-            self.store.update(job["id"], warnings=[f"The agent tried sites that were blocked: {names}"])
+            self.store.update(job["id"], warnings=[
+                *job["warnings"], f"The agent tried sites that were blocked: {names}"])
 
     async def _verify(self, job):
         """Re-tests the result in clean sandboxes. The agent's word is not enough."""
@@ -378,7 +469,8 @@ class Engine:
         (folder / "changes.patch").write_bytes(patch)
         rows = [r.split("\t", 2) for r in numstat.decode(errors="replace").splitlines() if r.count("\t") >= 2]
         if not rows:
-            return self._finish(job_id, "no_changes", detail="the commits contain no changes")
+            return self._finish(job_id, "no_changes", detail="the result is the same as the original code"
+                                + (". To drop the earlier work, close the pull request" if job["pr_branch"] else ""))
 
         notes = [n.split(" ", 1) for n in numstat.decode(errors="replace").splitlines() if "\t" not in n and " " in n]
         edited, added, settings = ([n[1] for n in notes if n[0] == kind]
@@ -437,9 +529,12 @@ class Engine:
                                           self.c.max_output_mb * 1024**2):
                 raise github.GitHubError("the agent's commits could not be read")
             # Anything doubtful becomes a draft, which GitHub will not merge by accident.
-            url = await self.github.publish(
-                repo.github, repo.branch, (folder / "base").read_text(), folder / "result.bundle", job,
-                github.describe(job, repo.test_command, passed), draft=not passed or bool(job["warnings"]))
+            base, bundle = (folder / "base").read_text(), folder / "result.bundle"
+            body, doubtful = github.describe(job, repo.test_command, passed), not passed or bool(job["warnings"])
+            if job["pr_branch"]:
+                url = await self.github.add_to_pull(repo.github, job["pr_number"], base, bundle, job, body, doubtful)
+            else:
+                url = await self.github.publish(repo.github, repo.branch, base, bundle, job, body, doubtful)
             self.store.update(job_id, pr_url=url, pr_number=pr_number(url), pr_error=None)
         except Exception as e:
             log.warning("job %s: no pull request: %s", job_id, e)

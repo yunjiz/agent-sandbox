@@ -2,7 +2,7 @@
 
 A self-hosted system that turns a sentence into a tested pull request, using a local language model and a new, sealed container for every job. For setup and daily use, see the [README](../README.md).
 
-**In short.** The agent works in a container with no secrets and almost no network. A separate container re-runs the original tests, because the agent's own word is not enough. The dispatcher, which holds the only GitHub token, then opens a pull request for a person to review. It all works end to end, from a chat message to a merged change. So far it has been tried only on small tasks, and the main gap is that you cannot yet ask for changes to a finished job.
+**In short.** The agent works in a container with no secrets and almost no network. A separate container re-runs the original tests, because the agent's own word is not enough. The dispatcher, which holds the only GitHub token, then opens a pull request for a person to review. It all works end to end, from a chat message to a merged change. So far it has been tried only on small tasks, and hard or vague tasks have not been measured yet.
 
 *Describes the project as of December 30, 2026. The diagrams are drawn by [`diagrams.py`](diagrams.py).*
 
@@ -161,12 +161,26 @@ Only one module, `dispatcher/github.py`, uses the GitHub token, and it runs outs
 
 | Rule | Reason |
 |---|---|
-| One new commit, by the dispatcher, on a new branch | Exactly the files that were tested are published, without the agent's own commit history. |
+| One new commit per job, by the dispatcher, on a branch of its own | Exactly the files that were tested are published, without the agent's own commit history. |
 | Never forces a push, never pushes to `main` | A mistake can only create an extra branch. |
 | Refuses changes under `.github/` | Those files run on GitHub's machines, with access to the repo's secrets. |
 | Doubtful work is opened as a draft | GitHub will not merge a draft by accident. |
 | Agent text goes in a code block | It cannot mention people, close issues or load images. |
 | Same job, same commit and branch | After a crash or an error, publishing can simply be repeated without duplicates. |
+
+### Follow-ups
+
+A follow-up is a new job in a new sandbox, linked to the one before it. It gets two things from the earlier job: the saved conversation and the code.
+
+| The earlier work | The follow-up starts from | Result |
+|---|---|---|
+| Is in an open pull request | The newest commit there, including yours | One more commit and a comment |
+| Was merged or closed | The newest code on `main` | A new pull request |
+| Was not published, or is in a local repo | The earlier result, even if its tests failed | As for any job |
+
+**The check still uses the original code.** It compares the result with the point where the pull request left `main`, not with the previous turn. Otherwise an agent could weaken a test in one turn and be judged by it in the next.
+
+**Your changes come first.** If you push to the pull request while the agent works, nothing is added and you are asked to send the request again. Your title, description and commits are never changed, except that a doubtful result makes the pull request a draft (or adds "[Check carefully]" to its title where drafts are not available).
 
 ### agent-playground
 
@@ -178,7 +192,7 @@ Jobs that name no repo go to a shared repo in which every project has its own fo
 
 Open WebUI can talk to any service that looks like an OpenAI-style model, so the dispatcher pretends to be one. No plugin is needed.
 
-- **One chat, one job.** The first message starts it, and the reply streams progress. Later messages never start a second job by accident.
+- **One chat, one conversation.** The first message starts a job, and the reply streams progress. Later messages continue it, one at a time. A plain "thanks" starts nothing.
 - **Hidden requests are harmless.** Chat apps quietly ask the selected model for titles and tags. Only streaming requests can start a job, and those requests do not stream.
 - **Agent text appears as code.** A chat page would otherwise load an image the agent links to, and the link itself could carry code out.
 - **Its own key and address.** The chat address is reachable from containers on the machine but not from the network, and its key works only for chatting.
@@ -223,6 +237,7 @@ Planning began on December 29, 2026. The system was built on December 30 as a ba
 | PR 4 | Default shared repo and new projects | 75 |
 | PR 5 | Chat access from Open WebUI | 80 |
 | PR 7 | Linked jobs and saved conversations, the groundwork for follow-ups | 88 |
+| PR 8 | Follow-ups in the same chat and pull request | 105 |
 
 ### Problems found along the way
 
@@ -237,16 +252,16 @@ Planning began on December 29, 2026. The system was built on December 30 as a ba
 
 ## 13. Tests and results
 
-**88 automated tests** run in about 40 seconds. Most start a real dispatcher and real containers, but replace the AI with a scripted agent that behaves badly on demand: it lies, cheats on tests, hangs, floods the disk, forges results or crashes. That makes failures repeatable, which a real model would not. GitHub is replaced by a stand-in.
+**105 automated tests** run in about a minute. Most start a real dispatcher and real containers, but replace the AI with a scripted agent that behaves badly on demand: it lies, cheats on tests, hangs, floods the disk, forges results or crashes. That makes failures repeatable, which a real model would not. GitHub is replaced by a stand-in.
 
 | Test file | Tests | Covers |
 |---|---|---|
 | test_dispatcher.py | 27 | Job endings, limits, cancelling, restarts, API rules |
 | test_internet.py | 22 | Private addresses, allowlist tricks, expired access |
-| test_github.py | 15 | Pull requests, drafts, retries, blocked workflow changes |
+| test_github.py | 26 | Pull requests, follow-ups, drafts, retries, blocked workflow changes |
 | test_monorepo.py | 6 | New projects, protected check script |
-| test_chat.py | 5 | One job per chat, hidden requests, separate keys |
-| test_threads.py | 8 | Older databases, linked jobs, continued conversations, unsafe session files |
+| test_chat.py | 6 | Replies that continue a job, hidden requests, separate keys |
+| test_threads.py | 13 | Older databases, linked jobs, continued conversations and work, unsafe session files |
 | test_packages.py | 5 | Installs work, and 14 ways around the mirror do not |
 
 ### Real jobs with Qwen4
@@ -268,7 +283,7 @@ The live queue holds nine finished jobs, all successful. Five more trial runs th
 
 ### Known limits
 
-- A finished job cannot be changed. Every follow-up needs a new job and a new pull request.
+- Tests that you edit yourself in an open pull request are put back when a follow-up is checked.
 - The tests run only on this machine; GitHub does not run them yet.
 - Packages that download files from other sites fail during setup, as do lockfiles with direct file links (`uv`, Yarn 1).
 - Tests that need a live website fail in the check, by design.
@@ -277,11 +292,10 @@ The live queue holds nine finished jobs, all successful. Five more trial runs th
 ### Suggested order
 
 1. **Add a second login** in front of any chat page that is reachable from the internet.
-2. **Follow-up changes:** reply in the same chat to update the same pull request.
-3. **Measure:** a fixed set of varied tasks, with success rate, time and tokens.
-4. **Run the tests on GitHub** for every pull request.
-5. **Stronger isolation,** such as gVisor or small virtual machines, before anyone else uses it.
-6. **Write a small agent loop** and compare it with OpenCode on the same tasks. This is the best way to learn what the agent itself does.
+2. **Measure:** a fixed set of varied tasks, with success rate, time and tokens.
+3. **Run the tests on GitHub** for every pull request.
+4. **Stronger isolation,** such as gVisor or small virtual machines, before anyone else uses it.
+5. **Write a small agent loop** and compare it with OpenCode on the same tasks. This is the best way to learn what the agent itself does.
 
 ## 15. Operating guide
 

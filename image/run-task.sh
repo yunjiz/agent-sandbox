@@ -1,7 +1,8 @@
 #!/bin/bash
 # Runs INSIDE the sandbox: clone -> install packages -> agent -> commit -> export.
 # /in (read-only) holds repo.bundle and task.txt; /out receives the results.
-# To continue an earlier conversation, /in also holds session.json and session-id.
+# A follow-up also has session.json and session-id (the earlier conversation), history.txt
+# (a summary, in case that cannot be loaded) and note.txt (what the code is now).
 # MODE is the kind of job: code (the default), plan or review.
 set -uo pipefail
 git config --global user.name  "sandbox-agent"
@@ -11,8 +12,10 @@ printf 'node_modules/\n.venv/\n__pycache__/\n' >~/.gitignore-sandbox
 git config --global core.excludesFile ~/.gitignore-sandbox
 git clone -q /in/repo.bundle /workspace/repo || exit 90
 cd /workspace/repo || exit 90
-base=$(git rev-parse HEAD)
-git checkout -q -b "agent/${JOB_ID:?}"
+original=$(git rev-parse HEAD)
+# A follow-up starts from the earlier work instead of the original code.
+base=$(git rev-parse -q --verify refs/remotes/origin/agent-sandbox/start) || base=$original
+git checkout -q --no-track -b "agent/${JOB_ID:?}" "$base"
 
 if [ -n "${SETUP_CMD:-}" ]; then
   timeout -k 10 "${SETUP_TIMEOUT:-600}" bash -c "$SETUP_CMD" </dev/null >/out/setup.log 2>&1
@@ -32,8 +35,14 @@ if [ -f /in/session.json ] && [ -f /in/session-id ]; then
   fi  # otherwise start a new conversation; result.json says so
 fi
 
+task=$(cat /in/task.txt)
+if [ -f /in/history.txt ]; then
+  [ "$resumed" = true ] || context=$(cat /in/history.txt)$'\n\n'
+  task="${context:-}$(cat /in/note.txt) Read files again before you change them."$'\n\nNew request:\n'"$task"
+fi
+
 timeout -k 10 "${AGENT_TIMEOUT:-1200}" opencode run --standalone --auto --format json "${options[@]}" \
-  "$(cat /in/task.txt)" </dev/null >/out/events.jsonl 2>/out/agent.log
+  "$task" </dev/null >/out/events.jsonl 2>/out/agent.log
 agent_exit=$?
 
 # Commit anything the agent left uncommitted, so no work is lost.
@@ -43,7 +52,8 @@ git diff --cached --quiet || git commit -q -m "Agent changes for job $JOB_ID"
 git checkout -q -B "agent/$JOB_ID"
 commits=$(git rev-list --count "$base..HEAD")
 git diff "$base" HEAD >/out/changes.patch
-[ "$commits" -gt 0 ] && git bundle create -q /out/result.bundle "$base..agent/$JOB_ID"
+# If the earlier work was never checked, export it even when there is nothing to add.
+{ [ "$commits" -gt 0 ] || [ -f /in/unchecked ]; } && git bundle create -q /out/result.bundle "$original..agent/$JOB_ID"
 
 # Save the conversation, so that a follow-up job can continue it. Failing here is not a problem.
 # The agent may have replaced files with pipes that never end, so check first and limit the time.

@@ -41,7 +41,8 @@ ADDED = {
     "pr_url": "TEXT", "pr_error": "TEXT", "pr_number": "INTEGER",
     "parent_id": "TEXT", "thread_id": "TEXT",
     "kind": "TEXT NOT NULL DEFAULT 'code'",  # one of KINDS
-    "base_commit": "TEXT",                   # the commit the thread's first job started from
+    "base_commit": "TEXT",                   # the original code, which results are checked against
+    "pr_branch": "TEXT",                     # set if this job adds to a pull request that was already open
 }
 KINDS = ("code", "plan", "review")
 
@@ -85,8 +86,7 @@ class Store:
         if kind not in KINDS:
             raise ValueError(f"unknown kind of job: {kind}")
         if key:
-            old = self._dict(self.db.execute("SELECT * FROM jobs WHERE idempotency_key=?", (key,)).fetchone())
-            if old:
+            if old := self.by_key(key):
                 if tuple(old[k] for k in ("repo", "task", "timeout_s", "parent_id", "kind")) != (
                         repo, task, timeout_s, parent_id, kind):
                     raise Conflict("this idempotency key was already used for a different job")
@@ -103,6 +103,9 @@ class Store:
 
     def get(self, job_id):
         return self._dict(self.db.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone())
+
+    def by_key(self, key):
+        return self._dict(self.db.execute("SELECT * FROM jobs WHERE idempotency_key=?", (key,)).fetchone())
 
     def list(self, status=None, limit=50):
         where, args = ("WHERE status=?", [status]) if status else ("", [])

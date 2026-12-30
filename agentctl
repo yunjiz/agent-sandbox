@@ -82,6 +82,7 @@ s = p.add_subparsers(dest="cmd", required=True)
 a = s.add_parser("submit", help="queue a job")
 a.add_argument("words", nargs="+", metavar="[repo] task", help="without a repo, the default one is used")
 a.add_argument("--timeout", type=int, help="seconds"); a.add_argument("--key", help="idempotency key")
+a.add_argument("--follow", metavar="ID", help="continue a finished job, with its conversation and pull request")
 a.add_argument("--watch", action="store_true", help="follow it until it finishes")
 s.add_parser("list", help="recent jobs")
 for name, text in [("status", "one job"), ("watch", "follow a job"), ("diff", "the changes it made"),
@@ -108,7 +109,8 @@ if args.cmd == "submit":
     if len(args.words) > 2:
         sys.exit("put the task in quotes: ./agentctl submit [repo] \"task\"")
     *repo, task = args.words
-    job = call("/jobs", {"repo": repo[0] if repo else None, "task": task, "timeout_s": args.timeout, "idempotency_key": args.key})
+    job = call("/jobs", {"repo": repo[0] if repo else None, "task": task, "timeout_s": args.timeout, "idempotency_key": args.key,
+                        "parent_id": args.follow})
     print("job", job["id"], job["status"], "in", job["repo"])
     sys.exit(watch(job["id"]) if args.watch else 0)
 elif args.cmd == "watch":
