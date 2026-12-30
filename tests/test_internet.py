@@ -95,7 +95,8 @@ def test_allowlist(access):
            "user part": "-p 'http://example.com@example.org/'"}
     out, log = access(curls({**good, **bad}), ["example.com", "*.github.com"])
     seen = codes(out)
-    assert all(seen[n].startswith("200") for n in good), seen
+    # The second number is the proxy's own answer. The site itself may refuse, say when it is busy.
+    assert not [f"{n}: {seen[n]}" for n in good if not seen[n].endswith("/200")]
     assert not [n for n in bad if "200" in seen[n]], seen
     assert '"site": "example.org", "result": "blocked"' in log
 
