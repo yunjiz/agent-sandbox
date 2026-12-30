@@ -1,7 +1,12 @@
 """Loads config.toml into typed settings."""
+import re
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
+
+
+LEVELS = ("packages", "allowlist", "full")
+SITE = re.compile(r"(\*\.)?([a-z0-9_-]+\.)+[a-z][a-z0-9-]*")
 
 
 @dataclass(frozen=True)
@@ -10,6 +15,17 @@ class Repo:
     test_command: str
     tests_path: str = ""
     setup_command: str = ""
+    internet: str = "packages"
+    allowed_sites: tuple[str, ...] = ()
+
+    def __post_init__(self):
+        if self.internet not in LEVELS:
+            raise ValueError(f"internet must be one of {', '.join(LEVELS)}, not '{self.internet}'")
+        if bool(self.allowed_sites) != (self.internet == "allowlist"):
+            raise ValueError('allowed_sites and internet = "allowlist" must be used together')
+        for site in self.allowed_sites:
+            if not SITE.fullmatch(site):
+                raise ValueError(f"'{site}' is not a site name like github.com or *.github.com")
 
 
 @dataclass(frozen=True)
@@ -33,6 +49,8 @@ class Config:
     check_network: str = "agent-check-net"
     proxy: str = "agent-llm-proxy"
     package_proxy: str = "agent-package-proxy"
+    internet_proxy: str = "agent-internet-proxy"
+    internet_dir: Path = Path("data/internet")
     model_url: str = "http://127.0.0.1:8000/v1/models"
     repos: dict[str, Repo] = field(default_factory=dict)
 
@@ -43,6 +61,7 @@ def load(path) -> Config:
     values = {**raw.get("server", {}), **raw.get("limits", {}), **raw.get("sandbox", {})}
     # Relative paths are relative to the config file, not the current folder.
     values["data_dir"] = path.parent / values.get("data_dir", "data")
+    values["internet_dir"] = path.parent / values.get("internet_dir", "data/internet")
     values["repos"] = {
         name: Repo(**{**r, "path": path.parent / Path(r["path"]).expanduser()})
         for name, r in raw.get("repos", {}).items()

@@ -10,6 +10,8 @@ case "${@: -1}" in
   cheat)    echo 'exit 0' >tests/check.sh; echo 'x' >tests/extra; echo 'x' >conftest.py; step;;
   newtests) echo fixed >app.txt; echo 'exit 0' >tests/more.sh; step;;
   badtests) echo fixed >app.txt; echo 'exit 1' >tests/check.sh; step;;
+  online)   for s in example.com example.org; do curl -s -m 10 -o /dev/null https://$s && echo $s >>app.txt; done
+            grep -q example.com app.txt && echo fixed >app.txt; step;;
   nothing)  step; say "nothing to do";;
   crash)    echo "model exploded" >&2; exit 3;;
   steal)    rm /out/agent.log /out/events.jsonl; ln -s /etc/hostname /out/agent.log; mkfifo /out/events.jsonl; exit 3;;

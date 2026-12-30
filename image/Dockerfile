@@ -16,6 +16,8 @@ ENV npm_config_registry=http://npm-registry/ npm_config_audit=false npm_config_f
     PIP_INDEX_URL=http://pypi/simple/ PIP_TRUSTED_HOST=pypi \
     PIP_BREAK_SYSTEM_PACKAGES=1 PIP_DISABLE_PIP_VERSION_CHECK=1 \
     PATH=/home/node/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+# OpenCode's own background requests are not the agent's, so keep them out of the site log.
+ENV OPENCODE_DISABLE_MODELS_FETCH=1 OPENCODE_DISABLE_AUTOUPDATE=1
 # Never root inside the sandbox (this user is uid 1000).
 USER node
 WORKDIR /workspace

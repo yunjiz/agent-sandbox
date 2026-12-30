@@ -66,7 +66,8 @@ a.add_argument("--timeout", type=int, help="seconds"); a.add_argument("--key", h
 a.add_argument("--watch", action="store_true", help="follow it until it finishes")
 s.add_parser("list", help="recent jobs")
 for name, text in [("status", "one job"), ("watch", "follow a job"), ("diff", "the changes it made"),
-                   ("log", "errors and test output"), ("cancel", "stop a job")]:
+                   ("log", "errors and test output"), ("sites", "websites it used or tried"),
+                    ("cancel", "stop a job")]:
     s.add_parser(name, help=text).add_argument("id")
 s.add_parser("stats", help="success rate, time and tokens"); s.add_parser("repos", help="allowed repos")
 s.add_parser("health", help="is it running, and what is it waiting for")
@@ -93,6 +94,8 @@ elif args.cmd == "status":
     show(call(f"/jobs/{args.id}"))
 elif args.cmd in ("diff", "log"):
     print("\n".join(clean(l) for l in call(f"/jobs/{args.id}/{args.cmd}").split("\n")))
+elif args.cmd == "sites":
+    print(json.dumps(call(f"/jobs/{args.id}/sites"), indent=2))
 elif args.cmd == "cancel":
     show(call(f"/jobs/{args.id}/cancel", method="POST"))
 else:

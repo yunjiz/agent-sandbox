@@ -65,7 +65,8 @@ def create_app(cfg):
 
     @app.get("/repos")
     async def repos():
-        return {n: {"test_command": r.test_command, "tests_path": r.tests_path} for n, r in cfg.repos.items()}
+        return {n: {"test_command": r.test_command, "tests_path": r.tests_path,
+                    "internet": r.internet, "allowed_sites": r.allowed_sites} for n, r in cfg.repos.items()}
 
     @app.get("/stats")
     async def stats():
@@ -105,6 +106,13 @@ def create_app(cfg):
     async def progress(job_id: str):
         path = state["engine"].folder(find(job_id)) / "out/events.jsonl"
         return results.parse_events(results.read_untrusted(path, 20_000_000))
+
+    @app.get("/jobs/{job_id}/sites")
+    async def sites(job_id: str):
+        """Websites the job used or tried, while it runs and afterwards."""
+        live = cfg.internet_dir / "log" / f"{find(job_id)['id']}.jsonl"
+        path = live if live.exists() else state["engine"].folder(find(job_id)) / "sites.jsonl"
+        return results.parse_sites(results.read_untrusted(path, 2_000_000))
 
     @app.get("/jobs/{job_id}/diff", response_class=PlainTextResponse)
     async def diff(job_id: str):
