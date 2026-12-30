@@ -5,7 +5,7 @@ import statistics
 import time
 import uuid
 
-ACTIVE = ("running", "verifying")
+ACTIVE = ("running", "verifying", "publishing")
 FINISHED = ("succeeded", "tests_failed", "no_changes", "failed", "timed_out", "stuck", "cancelled")
 
 SCHEMA = """
@@ -42,6 +42,11 @@ class Store:
         self.db.row_factory = sqlite3.Row
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.executescript(SCHEMA)
+        # Columns added since the first version, for databases that already exist.
+        have = {r["name"] for r in self.db.execute("PRAGMA table_info(jobs)")}
+        for column in ("pr_url", "pr_error"):
+            if column not in have:
+                self.db.execute(f"ALTER TABLE jobs ADD COLUMN {column} TEXT")
 
     @staticmethod
     def _dict(row):
@@ -79,7 +84,7 @@ class Store:
             "SELECT * FROM jobs WHERE status='queued' ORDER BY created_at, rowid LIMIT 1").fetchone())
 
     def active(self):
-        return [self._dict(r) for r in self.db.execute("SELECT * FROM jobs WHERE status IN (?,?)", ACTIVE)]
+        return [self._dict(r) for r in self.db.execute("SELECT * FROM jobs WHERE status IN (?,?,?)", ACTIVE)]
 
     def update(self, job_id, **values):
         if "warnings" in values:

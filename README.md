@@ -7,7 +7,7 @@ disposable container, and its result is re-tested before it counts as a success.
 agentctl / API -> dispatcher -> SQLite queue -> sandbox (OpenCode) -> model proxy -> vLLM
                       |                                         '-> package proxy -> npm, PyPI
                       |                                         '-> internet proxy -> websites (optional)
-                      '-> clean sandbox, packages only: original tests -> verdict
+                      '-> clean sandbox, packages only: original tests -> verdict -> GitHub pull request (optional)
 ```
 
 ## Requirements
@@ -29,6 +29,25 @@ used, and your repo is never changed: read the result with `agentctl diff ID`.
 If a repo needs packages, give it a `setup_command` such as `npm ci` or
 `pip install -r requirements.txt`. To see what was downloaded: `docker logs agent-package-proxy`.
 
+### GitHub pull requests
+```
+./agentctl github-token        # once: explains which token to create, then saves it
+```
+```toml
+[repos.myproject]
+github = "owner/name"          # instead of path
+test_command = "npm test"
+```
+Each job starts from the newest code on GitHub. Work that passes the tests becomes a pull
+request; if anything looks doubtful, such as edited tests, it is opened as a draft. For work that
+failed the tests, or after an error, `./agentctl pr ID` opens one. Nothing is merged for you.
+
+The task and the agent's summary are shown in the pull request, so on a public repo anyone can read them.
+
+**Before using a repo that has GitHub Actions secrets:** the pull request's branch is in your own
+repo, so workflows triggered by pushes or pull requests run the agent's code with those secrets.
+Remove the secrets or limit those workflows first.
+
 ### Internet access
 Set `internet` for a repo in `config.toml`. `agentctl sites ID` lists the sites a job used or tried.
 
@@ -48,6 +67,7 @@ The check never gets this access, so tests that need a live website will fail th
 | `dispatcher/engine.py` | Schedules, runs, watches and checks jobs |
 | `dispatcher/results.py` | Reads the sandbox's files, which are never trusted |
 | `dispatcher/__main__.py` | The HTTP API |
+| `dispatcher/github.py` | Fetches code and opens pull requests; the only user of the GitHub token |
 | `proxy/packages.conf` | Read-only npm and PyPI mirrors |
 | `proxy/internet.py` | Optional access to websites, per job |
 | `image/run-task.sh` | What happens inside a sandbox |
@@ -75,6 +95,11 @@ The check never gets this access, so tests that need a live website will fail th
   name really points to, so even `"full"` cannot reach your home network or this machine.
 - **Result files are hostile input.** The agent could replace one with a link to a private
   file, so links and pipes are refused and sizes are capped.
+- **The agent never sees the GitHub token.** The dispatcher pushes exactly the files that were tested,
+  as one commit on a new branch. It never forces a push, never touches `main`, and refuses changes
+  to `.github/`, because workflows run with the repo's secrets.
+- **Agent text is shown, not trusted.** In pull requests it sits in a code block, so it cannot
+  mention people, close issues or load images.
 - **Restarts do not lose work.** Sandboxes run apart from the dispatcher, which reconnects to
   them. If one is gone, the job is retried up to `max_attempts`.
 - **Jobs wait instead of failing** when memory is low or the model is down.
@@ -93,7 +118,7 @@ The check never gets this access, so tests that need a live website will fail th
 ## Tests
 ```
 .venv/bin/pip install -r requirements-dev.txt
-docker build -t agent-sandbox:fake tests/fake-agent && .venv/bin/pytest -n 6 tests
+docker build -t agent-sandbox:fake tests/fake-agent && .venv/bin/pytest -n 6
 ```
 
 ## License

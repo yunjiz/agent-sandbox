@@ -30,6 +30,13 @@ model_url = "http://127.0.0.1:8000/v1/models"
 # setup_command is optional. It installs packages before the agent starts and again
 # before the result is checked, for example "npm ci" or "pip install -r requirements.txt".
 #
+# Instead of path, a repo can come from GitHub. Each job then starts from the newest
+# code there, and work that passes the tests becomes a pull request:
+#   github = "owner/name"
+#   branch = "main"            # optional; the branch to start from and merge into
+# The task and the agent's summary appear in the pull request, so on a public repo
+# everyone can read them.
+#
 # internet is optional and applies only while the agent works, never to the check:
 #   "packages"   npm and PyPI downloads only (the default)
 #   "allowlist"  also the sites in allowed_sites, e.g. ["github.com", "*.github.com"]
