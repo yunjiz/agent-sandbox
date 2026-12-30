@@ -155,6 +155,17 @@ Agents often report success, and sometimes they are wrong. The dispatcher theref
 
 **What this does not prove.** Passing tests show only what the tests cover. In one trial, a word counter split "don't" into "don" and "t", and the agent's own tests missed it. In a new project the agent writes both sides, so review the tests as well as the code.
 
+### Repairs
+
+When the tests fail, the agent gets the end of their output and tries again in a new sandbox, with the same conversation and code. This happens at most twice per request (`max_repairs`).
+
+- **The check stays the same.** The original tests decide each time, so trying again cannot lower the bar.
+- **Only a passing result becomes a pull request.** It appears as one commit, named after your request.
+- **Some failures are not repaired:** tests that never finish, failed package setup, cancelled jobs, and an agent that changes nothing more.
+- **Two success rates.** `agentctl stats` counts each job, and also each request, which succeeds if its last attempt does.
+
+Every agent is also told up front which commands will check its work, in `image/instructions.md`.
+
 ## 8. Pull requests and the shared repo
 
 Only one module, `dispatcher/github.py`, uses the GitHub token, and it runs outside the sandbox. The token is limited to chosen repos and two permissions: contents and pull requests.
@@ -238,6 +249,7 @@ Planning began on December 29, 2026. The system was built on December 30 as a ba
 | PR 5 | Chat access from Open WebUI | 80 |
 | PR 7 | Linked jobs and saved conversations, the groundwork for follow-ups | 88 |
 | PR 8 | Follow-ups in the same chat and pull request | 105 |
+| PR 9 | Automatic repairs | 125 |
 
 ### Problems found along the way
 
@@ -252,7 +264,7 @@ Planning began on December 29, 2026. The system was built on December 30 as a ba
 
 ## 13. Tests and results
 
-**105 automated tests** run in about a minute. Most start a real dispatcher and real containers, but replace the AI with a scripted agent that behaves badly on demand: it lies, cheats on tests, hangs, floods the disk, forges results or crashes. That makes failures repeatable, which a real model would not. GitHub is replaced by a stand-in.
+**125 automated tests** run in about a minute. Most start a real dispatcher and real containers, but replace the AI with a scripted agent that behaves badly on demand: it lies, cheats on tests, hangs, floods the disk, forges results or crashes. That makes failures repeatable, which a real model would not. GitHub is replaced by a stand-in.
 
 | Test file | Tests | Covers |
 |---|---|---|
@@ -261,6 +273,7 @@ Planning began on December 29, 2026. The system was built on December 30 as a ba
 | test_github.py | 26 | Pull requests, follow-ups, drafts, retries, blocked workflow changes |
 | test_monorepo.py | 6 | New projects, protected check script |
 | test_chat.py | 6 | Replies that continue a job, hidden requests, separate keys |
+| test_repair.py | 20 | Repairs that work, give up, are cancelled or survive a restart |
 | test_threads.py | 13 | Older databases, linked jobs, continued conversations and work, unsafe session files |
 | test_packages.py | 5 | Installs work, and 14 ways around the mirror do not |
 

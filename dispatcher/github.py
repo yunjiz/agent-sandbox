@@ -51,6 +51,8 @@ def describe(job, test_command, passed):
     parts = ["## Task", fence(clean(job["task"])[:10_000]), "## Checks"]
     parts.append(f"- {'The original tests pass' if passed else '**The original tests FAIL**'} "
                  f"in a clean sandbox: `{test_command.replace('`', chr(39))}`")
+    if job["repair"]:
+        parts.append(f"- It took {job['repair'] + 1} attempts: after each failed check, the agent got the test output and tried again")
     parts += [f"- ⚠️ {fence_inline(w)}" for w in job["warnings"]]
     if job["summary"]:
         parts += ["## The agent's own summary", "Not verified.", fence(clean(job["summary"]))]
@@ -132,11 +134,14 @@ class GitHub:
             return await self._git(copy, "rev-parse", "HEAD")
 
     async def pull(self, repo, number):
-        """A pull request, or None if this system may not add to it (any more)."""
-        found = await asyncio.to_thread(self.request, "GET", f"/repos/{repo}/pulls/{number}")
-        head = found["head"]
+        return await asyncio.to_thread(self.request, "GET", f"/repos/{repo}/pulls/{number}")
+
+    @staticmethod
+    def may_add_to(repo, pull):
+        """Only to open pull requests from this system's own branches."""
+        head = pull["head"]
         ours = head["ref"].startswith("agent/") and (head.get("repo") or {}).get("full_name", "").lower() == repo.lower()
-        return found if found["state"] == "open" and ours else None
+        return pull["state"] == "open" and ours
 
     async def prepare_pull(self, repo, branch, pull_branch, bundle, work):
         """Like prepare, for adding to an open pull request. Returns (original code, newest commit)."""
@@ -196,7 +201,7 @@ class GitHub:
         if not self.token():
             raise GitHubError("there is no GitHub token; run ./agentctl github-token")
         pull = await self.pull(repo, number)
-        if not pull:
+        if not self.may_add_to(repo, pull):
             raise GitHubError(f"pull request {number} was merged or closed while the agent worked. "
                               "Send your request again to start from the newest code")
         copy, ref = self._copy(repo), f"refs/agent/{job['id']}"

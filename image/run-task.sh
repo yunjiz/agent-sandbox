@@ -26,6 +26,15 @@ if [ -n "${SETUP_CMD:-}" ]; then
   fi
 fi
 
+# OpenCode adds this file to every conversation, next to the repo's own AGENTS.md.
+if [ "${MODE:-code}" = code ]; then
+  { cat /usr/local/share/agent-instructions.md
+    printf '\nThe check runs these commands from the top folder of the repo:\n```\n'
+    [ -z "${SETUP_CMD:-}" ] || printf '%s\n' "$SETUP_CMD"
+    printf '%s\n```\n' "${TEST_CMD:-}"
+  } >~/.config/opencode/AGENTS.md
+fi
+
 options=() session="" resumed=false
 [ "${MODE:-code}" = plan ] && options+=(--agent plan)
 if [ -f /in/session.json ] && [ -f /in/session-id ]; then
