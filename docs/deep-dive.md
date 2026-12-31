@@ -1,6 +1,6 @@
 # agent-sandbox: a deep dive
 
-A self-hosted system that turns a sentence into a tested pull request, using a local language model and a new, sealed container for every job. For setup and daily use, see the [README](../README.md).
+A self-hosted system that turns a sentence into a tested pull request, using a local language model and a new, sealed container for every job. For setup and daily use, see the [README](../README.md). For more about follow-ups, repairs, web research and reviews, see [the new features](features.md).
 
 **In short.** The agent works in a container with no secrets and almost no network. A separate container re-runs the original tests, because the agent's own word is not enough. The dispatcher, which holds the only GitHub token, then opens a pull request for a person to review. It all works end to end, from a chat message to a merged change. So far it has been tried only on small tasks, and hard or vague tasks have not been measured yet.
 
