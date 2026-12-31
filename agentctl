@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Command-line client for the dispatcher. Run ./agentctl --help."""
-import argparse, getpass, json, os, re, sys, tomllib, urllib.error, urllib.request
+import argparse, getpass, json, os, re, sys, time, tomllib, urllib.error, urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
@@ -124,6 +124,9 @@ for name, text in [("status", "one job"), ("watch", "follow a job"), ("diff", "t
     s.add_parser(name, help=text).add_argument("id")
 s.add_parser("stats", help="success rate, time and tokens"); s.add_parser("repos", help="allowed repos")
 s.add_parser("github-token", help="save the GitHub token used for pull requests")
+a = s.add_parser("pause", help="let running jobs finish, but start no new ones")
+a.add_argument("--wait", action="store_true", help="until no job is running")
+s.add_parser("resume", help="start jobs again after a pause")
 s.add_parser("health", help="is it running, and what is it waiting for")
 args = p.parse_args()
 
@@ -165,5 +168,16 @@ elif args.cmd in ("review", "fix"):
     sys.exit(watch(job["id"]) if args.watch else 0)
 elif args.cmd in ("cancel", "pr", "post"):
     show(call(f"/jobs/{args.id}/{args.cmd}", method="POST"))
+elif args.cmd in ("pause", "resume"):
+    now, told = call(f"/{args.cmd}", method="POST"), None
+    while args.cmd == "pause" and args.wait and now["running"]:
+        if now["running"] != told:
+            told = now["running"]
+            print(f"waiting for {told} running job(s) to finish", flush=True)
+        time.sleep(2)
+        now = call("/health")
+        if not now["paused"]:
+            sys.exit("somebody resumed the queue")
+    print(f"{'paused' if now['paused'] else 'not paused'}, {now['running']} job(s) running")
 else:
     print(json.dumps(call("/" + args.cmd), indent=2))

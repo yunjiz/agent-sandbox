@@ -18,10 +18,11 @@ timeout_s = 1800            # default agent time; a job may ask for less
 setup_timeout_s = 600       # time for a repo's setup_command, on top of the above
 review_timeout_s = 600      # time for a whole review, setup included
 review_thinking = 4000      # tokens the reviewer may think before each step; 0 for no limit
+checkpoint_s = 120          # save an agent's work this often, in case its sandbox is cut off; 0 for never
 stuck_s = 600               # stop a job that shows no activity for this long
 max_output_mb = 200         # stop a job that writes more than this to its results
 min_free_memory_gb = 6      # wait rather than start a job below this
-max_attempts = 2            # tries if a job's sandbox disappears, e.g. in a reboot
+max_attempts = 2            # tries if a job's sandbox disappears; restarts of the computer do not count
 max_repairs = 2             # times the agent may fix its own work when the check fails; 0 turns this off
 keep_days = 30              # delete result files of finished jobs after this
 

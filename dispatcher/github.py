@@ -35,6 +35,32 @@ def read_token(path):
     return path.read_text().strip() or None
 
 
+# What a secret looks like, in the syntax that git and Python share. The character before keeps "task-..." out.
+SECRETS = {
+    "a private key": r"-----BEGIN [A-Z ]*PRIVATE KEY",
+    "a GitHub token": r"(^|[^A-Za-z0-9_])(gh[pousr]_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{50})",
+    "a Hugging Face token": r"(^|[^A-Za-z0-9_])hf_[A-Za-z0-9]{30}",
+    "an API key": r"(^|[^A-Za-z0-9_-])(sk-(ant|proj|svcacct|or)-[A-Za-z0-9_-]{20}|sk-[A-Za-z0-9]{40}|sk_live_[A-Za-z0-9]{20}|AIza[A-Za-z0-9_-]{35})",
+    "an AWS key": r"(^|[^A-Za-z0-9])(AKIA|ASIA)[A-Z0-9]{16}([^A-Za-z0-9]|$)",
+    "a Slack token": r"(^|[^A-Za-z0-9])xox[abprs]-[A-Za-z0-9-]{20}",
+    "a GitLab, npm or PyPI token": r"(^|[^A-Za-z0-9_])(glpat-[A-Za-z0-9_-]{20}|npm_[A-Za-z0-9]{36}|pypi-[A-Za-z0-9_-]{50})",
+}
+
+
+def secret_in(text):
+    """What kind of secret a text seems to contain, or None. Never the secret itself."""
+    return next((kind for kind, looks in SECRETS.items() if re.search(looks, text, re.M)), None)
+
+
+def redact(text):
+    """For what a pull request says: the task and the summary may quote a secret as well."""
+    ends = {"a private key": r"[\s\S]*?(-----END [A-Z ]*PRIVATE KEY-----|\Z)", "an AWS key": ""}
+    for kind, looks in SECRETS.items():
+        rest = ends.get(kind, r"[A-Za-z0-9_-]*")
+        text = re.sub(f"(?:{looks}){rest}", f" [removed: {kind}] ", text, flags=re.M)
+    return text
+
+
 def fence(text):
     """Shows text exactly as written, so it cannot mention people, close issues or load images."""
     longest = max((len(run) for run in re.findall(r"`+", text)), default=0)
@@ -47,12 +73,12 @@ def clean(text):
 
 
 def title(task):
-    line = " ".join(clean(task).strip().split("\n")[0].split())
+    line = " ".join(redact(clean(task)).strip().split("\n")[0].split())
     return line if len(line) <= 70 else line[:67].rstrip() + "..."
 
 
 def describe(job, test_command, passed):
-    parts = ["## Task", fence(clean(job["task"])[:10_000]), "## Checks"]
+    parts = ["## Task", fence(redact(clean(job["task"]))[:10_000]), "## Checks"]
     # If it passed although the old tests fail, that was with the agent's version of them.
     result = ("The original tests pass" if passed and not job["old_tests_failed"] else
               "**The original tests FAIL.** The tests as changed by the agent pass" if passed else "**The tests FAIL**")
@@ -62,7 +88,7 @@ def describe(job, test_command, passed):
         parts.append(f"- It took {job['repair'] + 1} attempts: after each failed check, the agent got the test output and tried again")
     parts += [f"- ⚠️ {fence_inline(w)}" for w in [job["tests_note"], *job["warnings"]] if w]
     if job["summary"]:
-        parts += ["## The agent's own summary", "Not verified.", fence(clean(job["summary"])[:4000])]
+        parts += ["## The agent's own summary", "Not verified.", fence(redact(clean(job["summary"]))[:4000])]
     parts.append(f"---\nOpened by agent-sandbox, job `{job['id']}`. Written by an AI agent: review before merging.")
     return "\n\n".join(parts)
 
@@ -251,11 +277,24 @@ class GitHub:
                               "Review the diff and apply it yourself if it is right")
         if not any(changed):
             raise GitHubError("there is nothing new to send to GitHub")
+        await self._refuse_secrets(copy, base, ref)
         when = f"{int(job['created_at'])} +0000"
         who = {f"GIT_{role}_{k}": v for role in ("AUTHOR", "COMMITTER")
                for k, v in (("NAME", AUTHOR[0]), ("EMAIL", AUTHOR[1]), ("DATE", when))}
         return await self._git(copy, "commit-tree", f"{ref}^{{tree}}", "-p", base, "-m",
                                f"{title(job['task'])}\n\nWritten by an AI agent (agent-sandbox job {job['id']}).", env=who)
+
+    async def _refuse_secrets(self, copy, base, ref):
+        """A key that was pushed once must be replaced, even if the pull request is never merged."""
+        compare = ("diff", "--no-ext-diff", "--no-textconv", "--text", "--no-renames")
+        any_secret = "|".join(f"({looks})" for looks in SECRETS.values())
+        suspects = (await self._git(copy, *compare, "--name-only", "-z", f"-G{any_secret}", base, ref)).split("\0")
+        for file in filter(None, suspects):  # this includes files that only lost one, which is fine
+            lines = (await self._git(copy, *compare, "-U0", base, ref, "--", f":(literal){file}")).split("\n")
+            begin = next((i for i, line in enumerate(lines) if line.startswith("@@")), len(lines))
+            if kind := secret_in("\n".join(line[1:] for line in lines[begin:] if line.startswith("+"))):
+                raise GitHubError(f"{clean(file)[:200]} seems to contain {kind}, so nothing was sent to GitHub. "
+                                  "Ask for it to be removed, or apply the diff yourself if it is only an example")
 
     async def publish(self, repo, branch, base, bundle, job, body, draft):
         """Pushes the result as one commit on a new branch and opens a pull request.

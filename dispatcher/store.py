@@ -4,6 +4,7 @@ Jobs can be linked. A follow-up names the job before it (parent_id), and all job
 grew out of the same first job share its id as their thread_id.
 """
 import json
+import os
 import re
 import sqlite3
 import statistics
@@ -55,7 +56,7 @@ ADDED = {
     "post_review": "INTEGER NOT NULL DEFAULT 0",  # 1: post it when done. 0: only show it
     "review_url": "TEXT",                    # set once it is on GitHub
     "background": "INTEGER NOT NULL DEFAULT 0",  # 1: nobody asked for it, so it lets other jobs go first
-    "restarts": "INTEGER NOT NULL DEFAULT 0",    # times it began again because of new commits
+    "restarts": "INTEGER NOT NULL DEFAULT 0",    # times it began again because of new commits or a reboot
     "start_note": "TEXT",                    # for you: why a follow-up did not build on the earlier work
 }
 KINDS = ("code", "plan", "review")
@@ -189,6 +190,23 @@ class Store:
             values["warnings"] = json.dumps(values["warnings"])
         columns = ",".join(f"{k}=?" for k in values)
         self.db.execute(f"UPDATE jobs SET {columns} WHERE id=?", (*values.values(), job_id))
+
+    def backup(self, folder, keep=7):
+        """Saves today's copy of the database, unless there is one, and deletes the oldest."""
+        folder.mkdir(mode=0o700, exist_ok=True)
+        today = folder / time.strftime("jobs-%Y-%m-%d.db")
+        if today.exists():
+            return
+        partial = today.with_suffix(".tmp")
+        partial.unlink(missing_ok=True)
+        copy = sqlite3.connect(partial)
+        try:
+            self.db.backup(copy)
+        finally:
+            copy.close()
+        os.replace(partial, today)
+        for old in sorted(folder.glob("jobs-????-??-??.db"))[:-keep]:
+            old.unlink()
 
     def finished_before(self, cutoff):
         return [r["id"] for r in self.db.execute("SELECT id FROM jobs WHERE finished_at < ?", (cutoff,))]

@@ -67,7 +67,7 @@ The dispatcher is a normal process on the host, not a container. It has to start
 2. **Wait until ready.** A job starts only if a slot is free, at least 6 GB of memory is available, the proxies are running, the model answers and, for GitHub repos, a token exists. Otherwise it waits and says why.
 3. **Copy the code.** The repo is packed into a single git bundle file. For a GitHub repo, the newest code is fetched first, so unpublished local commits can never leak into a pull request.
 4. **Work.** Inside the sandbox, a short script clones the bundle, installs packages and runs OpenCode. The dispatcher checks on it every second.
-5. **Export.** The script commits anything left over and writes the new commits as another bundle. It also saves the agent's conversation, so that a later job can continue it. The container is then deleted.
+5. **Export.** The script commits anything left over and writes the new commits as another bundle. It also saves the agent's conversation, so that a later job can continue it. The container is then deleted. While the agent works, the same things are saved every two minutes, in case the sandbox is cut off (section 10).
 6. **Check.** Clean containers list the changes and run the tests (section 7).
 7. **Publish.** The dispatcher pushes one commit to a new branch and opens the pull request (section 8).
 
@@ -82,7 +82,7 @@ The dispatcher is a normal process on the host, not a container. It has to start
 | `succeeded` | The original tests pass on the agent's version, and so do its own tests where those are required. Or the originals fail, but the agent changed existing tests and its versions pass. |
 | `tests_failed` | It made changes, but the tests fail. |
 | `no_changes` | It finished without changing anything, for example because it answered a question. Not counted in the success rate. |
-| `failed` | Crash, out of memory, too much output, failed package setup, or a sandbox lost twice. |
+| `failed` | Crash, out of memory, too much output, failed package setup, or a sandbox lost twice, not counting reboots. |
 | `timed_out` | It used all its time (30 minutes by default). |
 | `stuck` | No new output for 10 minutes. |
 | `cancelled` | You stopped it. These are left out of the success rate. |
@@ -267,12 +267,27 @@ The same agent also answers questions. If the repo has `internet = "full"`, it c
 | What goes wrong | What happens |
 |---|---|
 | The dispatcher stops or crashes | Sandboxes run separately and keep going. On restart it finds them and carries on. |
-| The machine reboots during a job | The cut-off sandbox is recognised because its final result file is missing. The job is tried once more. |
-| It stops while checking or publishing | That step is repeated. Both are safe to repeat. |
+| The machine reboots or loses power during a job | The cut-off sandbox is recognised because its final result file is missing. The job goes on from its last checkpoint. |
+| The machine shuts down in an orderly way | Sandboxes may stop before the dispatcher does. It asks the system whether it is shutting down, and then does not take that for a failure. |
+| The dispatcher or the machine stops while checking or publishing | That step is repeated. Both are safe to repeat. |
 | The model is down or memory is low | Jobs wait in the queue and show the reason. |
 | The agent hangs, or floods the disk | Time, silence and output limits end the job. |
 | Two dispatchers start by mistake | A lock on the data folder refuses the second one. |
 | The same request is sent twice | An optional key returns the first job. In chat, the same task joins the running job. |
+| You update the system | `update.sh` pauses the queue, waits for running jobs, and starts them again afterwards. If the update fails, the queue stays paused. |
+
+### Checkpoints
+
+Every two minutes, the sandbox saves two files in `/out`: the work so far as a git bundle, and the conversation. A new sandbox starts from both, and the agent is told that it was cut off.
+
+- **The agent does not notice.** The copy is made with a git folder of its own, so the agent's commits and staged files stay as they are. OpenCode can export a conversation while it is being continued: 28 of 28 exports during a real run were complete, and took a third of a second each.
+- **Half a file is never used.** Each checkpoint is written under another name first, and the one before is kept. git also checks every object when it reads one.
+- **It is not trusted.** An agent could write a fake checkpoint. That gives it nothing new: the result is still compared with the original code, which the dispatcher keeps itself.
+- **A hanging agent is still noticed.** Nothing is saved while the agent shows no activity, because a new file would look like activity.
+- **Not saved:** installed packages, which are installed again, files that git ignores, and work of more than 50 MB. Reviews have no checkpoints and begin again.
+- **Reboots do not use up attempts,** because they are not the job's fault. After five, the job is given up, in case it is what brings the machine down.
+
+After a job was cancelled, stuck or out of time, a reply also continues from its last checkpoint.
 
 ## 11. Security: covered and not covered
 
@@ -282,6 +297,7 @@ The same agent also answers questions. If the repo has `internet = "full"`, it c
 | Text on a web page or in a file tricks the agent | No secrets, narrow network, human review | It can still write bad code, or leak the repo if websites are allowed |
 | Stolen GitHub token | Never in the sandbox; limited to chosen repos | Anyone with your host account can read it |
 | Code that tells the reviewer to approve | Told to report such text; a review approves nothing | It may still miss a real problem, so read the diff yourself |
+| The agent commits a key or token | Changes with a known kind of secret are not pushed; in texts it is cut out | Only well-known formats are found, not ordinary passwords |
 | Agent fakes success | Original tests in a clean container | Code under test could fool its own test run, so read the diff |
 | Malicious package | Runs only in a sandbox; new npm releases are delayed | pip has no delay here, and a bad package can end up in your project |
 | Someone gets into the chat | Login, separate key, only listed repos | They could start jobs, so add a second login in front of a public site |
@@ -308,6 +324,7 @@ Planning began on December 29, 2026. The system was built on December 30 as a ba
 | Reviews | A second agent reviews pull requests | 190 |
 | Faster reviews | Time limits, restarts on new commits, a chat that does not wait | 204 |
 | Breaking changes | Changed tests are reported instead of blocking the pull request | 215 |
+| Shutdowns | Checkpoints, pausing, `update.sh`, secret scan, daily copies | 251 |
 
 ### Problems found along the way
 
@@ -323,7 +340,7 @@ Planning began on December 29, 2026. The system was built on December 30 as a ba
 
 ## 13. Tests and results
 
-**215 automated tests** run in about two minutes. Most start a real dispatcher and real containers, but replace the AI with a scripted agent that behaves badly on demand: it lies, cheats on tests, hangs, floods the disk, forges results or crashes. That makes failures repeatable, which a real model would not. GitHub is replaced by a stand-in.
+**251 automated tests** run in about two minutes. Most start a real dispatcher and real containers, but replace the AI with a scripted agent that behaves badly on demand: it lies, cheats on tests, hangs, floods the disk, forges results or crashes. That makes failures repeatable, which a real model would not. GitHub is replaced by a stand-in.
 
 GitHub Actions runs all of them for every pull request, on GitHub's own machines and without any secrets.
 
@@ -337,6 +354,7 @@ GitHub Actions runs all of them for every pull request, on GitHub's own machines
 | test_repair.py | 22 | Repairs that work, give up, are cancelled or survive a restart |
 | test_threads.py | 13 | Older databases, linked jobs, continued conversations and work, unsafe session files |
 | test_review.py | 58 | Findings that are kept or dropped, time limits, new commits, posting once, hostile answers, links, fixing |
+| test_shutdown.py | 36 | Reboots in every stage, fake checkpoints, pausing, updating, secrets, copies of the queue |
 | test_web.py | 23 | Web access, questions, hostile answers |
 | test_packages.py | 5 | Installs work, and 14 ways around the mirror do not |
 
@@ -388,6 +406,7 @@ Run these from the project folder.
 ./agentctl cancel ID
 ./agentctl pr ID         # open a missing pull request
 ./agentctl stats         # success rate, time, tokens
+./agentctl pause         # start no new jobs, until: ./agentctl resume
 ```
 
 ### Add a repo
@@ -406,12 +425,13 @@ internet = "packages"            # or "allowlist" or "full"
 ### Look after the service
 
 ```
+./update.sh                      # get the newest version without losing work
 systemctl --user restart agent-dispatcher
 systemctl --user status agent-dispatcher
 journalctl --user -u agent-dispatcher -n 50
 ./agentctl health                # what is it waiting for?
 docker logs agent-package-proxy  # what was downloaded?
-./setup.sh                       # rebuild the image and proxies (when idle)
+./setup.sh                       # rebuild the image and proxies (refuses while jobs run)
 .venv/bin/pytest -n 6            # run the tests
 ```
 
@@ -428,7 +448,7 @@ docker logs agent-package-proxy  # what was downloaded?
 | `proxy/internet.py` | Deciding which connections are allowed |
 | `proxy/packages.conf` | The read-only package mirrors |
 | `image/run-task.sh` | What happens inside a sandbox |
-| `data/` | Private: tokens, job database and results. Never in git |
+| `data/` | Private: tokens, job database, its daily copies, and results. Never in git |
 
 ## 16. Design questions
 

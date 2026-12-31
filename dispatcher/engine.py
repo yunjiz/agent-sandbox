@@ -81,6 +81,16 @@ fi
 """
 
 
+MAX_REBOOTS = 5       # after that, a job is given up: it may be what brings the computer down
+PAUSED = "paused; ./agentctl resume lets jobs start again"
+LOST = ("lost", None)  # not a status: the sandbox was cut off, so the job goes on in a new one
+
+
+def boot_time():
+    with open("/proc/stat") as f:
+        return next(int(line.split()[1]) for line in f if line.startswith("btime"))
+
+
 class Cancelled(Exception):
     pass
 
@@ -129,15 +139,46 @@ class Engine:
         if job["status"] in ("verifying", "publishing") or state:
             log.info("job %s: resuming after restart", job["id"])
             self._supervise(job["id"])
-        elif job["cancel_requested"]:
+        else:
+            self._lost(job)
+
+    def _lost(self, job):
+        """Queues a job again after its sandbox was cut off. It goes on from its last checkpoint."""
+        rebooted = (job["started_at"] or 0) < boot_time()
+        restarts = job["restarts"] + rebooted
+        if job["cancel_requested"]:
             self._finish(job["id"], "cancelled")
-        elif job["attempts"] - job["restarts"] < self.c.max_attempts:
+        elif rebooted and restarts > MAX_REBOOTS:
+            self._finish(job["id"], "failed", detail=f"given up after {MAX_REBOOTS} restarts", restarts=restarts)
+        elif rebooted or job["attempts"] - restarts < self.c.max_attempts:
             log.info("job %s: sandbox is gone, queueing again", job["id"])
-            self.store.update(job["id"], status="queued", started_at=None)
+            self.store.update(job["id"], status="queued", started_at=None, restarts=restarts)
         else:
             self._finish(job["id"], "failed", detail="the sandbox disappeared and no attempts are left")
 
+    async def _hold_if_shutting_down(self):
+        """When the computer shuts down, sandboxes may stop before we do. That is no result of the job, so
+        leave everything as it is. Recovery continues it after the start."""
+        try:
+            _, state = await self._exec("systemctl", "is-system-running")
+        except OSError:
+            return
+        if state.strip() == b"stopping":
+            log.info("the computer is shutting down")
+            await asyncio.sleep(600)
+
     # ---- used by the API ----
+
+    @property
+    def paused(self):
+        return (self.c.data_dir / "paused").exists()
+
+    def pause(self, on):
+        """Running jobs continue, but no new ones start, also after a restart of the dispatcher."""
+        flag = self.c.data_dir / "paused"
+        flag.touch() if on else flag.unlink(missing_ok=True)
+        self.waiting_reason = PAUSED if on else None
+        self._wake.set()
 
     def submit(self, repo, task, timeout_s, key, parent_id=None, kind="code", **more):
         job, created = self.store.add(repo, task, timeout_s, key, parent_id, kind, **more)
@@ -175,20 +216,21 @@ class Engine:
         while True:
             try:
                 while len(self.tasks) < self.c.max_running and (job := self.store.next_queued()):
-                    self.waiting_reason = await self._not_ready(job)
+                    self.waiting_reason = PAUSED if self.paused else await self._not_ready(job)
                     if self.waiting_reason:
                         break
-                    # The job may have been cancelled while we were checking.
-                    if self.store.get(job["id"])["status"] != "queued":
+                    # The job may have been cancelled, or the queue paused, while we were checking.
+                    if self.paused or self.store.get(job["id"])["status"] != "queued":
                         continue
                     self.store.update(job["id"], status="running", started_at=time.time(),
                                       attempts=job["attempts"] + 1)
                     self._supervise(job["id"])
-                if not self.store.next_queued():
-                    self.waiting_reason = None
+                if self.paused or not self.store.next_queued():
+                    self.waiting_reason = PAUSED if self.paused else None
                 if time.time() - last_cleanup > 3600:
                     last_cleanup = time.time()
                     self._delete_old_results()
+                    self.store.backup(self.c.data_dir / "backups")
             except Exception:
                 log.exception("scheduler error; retrying")
             self._wake.clear()
@@ -255,6 +297,8 @@ class Engine:
                 ending = await self._run_agent(self.store.get(job_id))
                 await self._remove(job_id)
                 self._close_internet(self.store.get(job_id))
+                if ending == LOST:
+                    return self._lost(self.store.get(job_id))
                 if ending == review.OUTDATED:
                     return self.reviews.restart(self.store.get(job_id))
                 is_review = self.store.get(job_id)["kind"] == "review"
@@ -273,6 +317,7 @@ class Engine:
         except Cancelled:
             self._finish(job_id, "cancelled")
         except Exception as e:
+            await self._hold_if_shutting_down()
             log.exception("job %s", job_id)
             await self._remove(job_id)
             what = "" if isinstance(e, github.GitHubError) else "dispatcher error: "
@@ -290,7 +335,7 @@ class Engine:
         while True:
             state = await self._inspect(job_id)
             if not state:
-                ending = ("failed", "the sandbox disappeared while running")
+                ending = LOST
                 break
             running, exit_code, oom = state
             if not running:
@@ -303,7 +348,7 @@ class Engine:
             elif is_review and await self.reviews.outdated(self.store.get(job_id)):
                 ending = review.OUTDATED
             elif time.time() > deadline:
-                ending = ("timed_out", "did not stop in time; unfinished work was lost")
+                ending = ("timed_out", "did not stop in time")
             elif time.monotonic() - last_activity > self.c.stuck_s:
                 ending = ("stuck", f"no activity for {self.c.stuck_s} seconds")
             elif size > self.c.max_output_mb * 1024**2:
@@ -312,6 +357,10 @@ class Engine:
                 break
             await asyncio.sleep(1)
 
+        if not ending and exit_code in (137, 143) and not oom and not self._completed(job):
+            ending = LOST  # stopped from outside
+        if ending == LOST:
+            await self._hold_if_shutting_down()
         seen = results.parse_events(results.read_untrusted(folder / "out/events.jsonl", 20_000_000))
         self.store.update(job_id, agent_seconds=round(time.time() - job["started_at"], 1),
                           **{k: seen[k] for k in ("summary", "steps", "tool_calls", "input_tokens", "output_tokens")})
@@ -320,8 +369,6 @@ class Engine:
         if exit_code == 91:
             text = results.read_untrusted(folder / "out/setup.log", 1000, tail=True).decode(errors="replace")
             return "failed", f"setup_command failed, so the agent was not started: {text.strip()}"
-        if exit_code == 137 and not oom and not self._completed(job):
-            return "failed", "the sandbox was killed from outside"
         if exit_code == 124 or exit_code == 137 and not oom:
             return "timed_out", f"the agent used all of its {job['timeout_s']} seconds"
         if exit_code:
@@ -359,7 +406,7 @@ class Engine:
             *self._limits(), "--log-opt", "max-size=1m",
             "-e", f"JOB_ID={job['id']}", "-e", f"MODE={job['kind']}", "-e", time.strftime("NOW=%A %Y-%m-%d %H:%M (UTC%z)"), "-e", f"AGENT_TIMEOUT={job['timeout_s']}",
             "-e", f"SETUP_CMD={repo.setup_command if repo else ''}", "-e", f"TEST_CMD={repo.test_command if repo else ''}",
-            "-e", f"SETUP_TIMEOUT={self.c.setup_timeout_s}", *extra,
+            "-e", f"SETUP_TIMEOUT={self.c.setup_timeout_s}", "-e", f"CHECKPOINT_S={self.c.checkpoint_s}", *extra,
             "-v", f"{folder}/in:/in:ro", "-v", f"{folder}/out:/out", self.c.image)
         if code:
             raise RuntimeError(f"could not start the sandbox: {out.decode(errors='replace')[-500:]}")
@@ -373,6 +420,8 @@ class Engine:
         agent starts from the earlier work, but its result is checked against the original
         code (base_commit). Otherwise it could weaken a test now and be judged by it later.
         """
+        if job["attempts"] > 1 and await self._resume(job, repo, folder):
+            return
         bundle, earlier, continued = folder / "in/repo.bundle", self._earlier(job), False
         if earlier:
             results.copy_session(self.folder(earlier) / "out", folder / "in")
@@ -393,6 +442,71 @@ class Engine:
             _, heads = await self._exec("git", "bundle", "list-heads", str(bundle), "HEAD")
             base = heads.decode().split()[0]
         self.store.update(job["id"], base_commit=base, pr_branch=None, pr_number=None)
+
+    async def _resume(self, job, repo, folder):
+        """Continues this job from what its cut-off sandboxes saved. Returns False if there is nothing usable."""
+        work = folder / "work.git"
+        for n in range(job["attempts"] - 1, 0, -1):
+            old = folder.with_name(f"attempt-{n}")
+            if not (old / "in/repo.bundle").exists():
+                continue
+            try:
+                base, before = await self._unpack(work, old)
+                start = await self._saved_work(work, old, job, before)
+                # An attempt that saved nothing itself may have been given earlier work, which is still good.
+                given = (old / "in/resumed").exists()
+                if not start and not given:
+                    continue
+                await github.pack(work, repo.branch, base, start or before, folder / "in/repo.bundle")
+            except github.GitHubError as e:
+                log.info("job %s: attempt %s is not usable: %s", job["id"], n, e)
+                continue
+            finally:
+                shutil.rmtree(work, ignore_errors=True)
+            talked = results.copy_session(old / "out", folder / "in") or results.copy_session(old / "in", folder / "in")
+            if (old / "base").exists():
+                shutil.copyfile(old / "base", folder / "base")
+            told = [(old / f"in/{name}.txt").read_text() for name in ("history", "note") if (old / f"in/{name}.txt").exists()]
+            (folder / "in/history.txt").write_text("\n\n".join(told) or "(Your earlier conversation could not be loaded.)")
+            (folder / "in/note.txt").write_text(
+                "You were cut off while you worked on the request below, for example by a restart of the computer. "
+                f"The files{' and this conversation' if talked else ''} are as they were a few minutes before that at most. "
+                "Look at what is already done, and then finish the rest.")
+            if start and start != before or (old / "in/unchecked").exists():
+                (folder / "in/unchecked").touch()
+            self.store.update(job["id"], start_note="Interrupted, so it continues from the last saved copy of its work")
+            (folder / "in/resumed").touch()
+            return True
+        self.store.update(job["id"], start_note="Interrupted before anything was saved, so it starts again")
+        return False
+
+    async def _unpack(self, work, old):
+        """Opens what an earlier sandbox was given. Returns its original code, and where its agent started from."""
+        shutil.rmtree(work, ignore_errors=True)
+        await github.git(work, "init", "-q", "--bare")
+        await github.git(work, "fetch", "-q", "--no-tags", str(old / "in/repo.bundle"),
+                         "HEAD:refs/old/base", "+refs/heads/*:refs/old/heads/*")
+        base = await github.git(work, "rev-parse", "refs/old/base")
+        try:
+            return base, await github.git(work, "rev-parse", "-q", "--verify",
+                                          "refs/old/heads/" + github.START.removeprefix("refs/heads/"))
+        except github.GitHubError:
+            return base, base
+
+    async def _saved_work(self, work, old, job, before):
+        """The newest usable commit that a sandbox left behind, or None. It made this file, so it may be anything.
+
+        That is its result or else a checkpoint. Without any changes, it is the commit the agent started from.
+        """
+        for file, branch in [("result", f"agent/{job['id']}"), *((c, "checkpoint") for c in results.checkpoints(old / "out"))]:
+            if not results.copy_untrusted(old / f"out/{file}.bundle", work / "saved.bundle", self.c.max_output_mb * 1024**2):
+                continue
+            try:
+                await github.git(work, "fetch", "-q", "--no-tags", str(work / "saved.bundle"), f"+refs/heads/{branch}:refs/old/saved")
+                trees = [await github.git(work, "rev-parse", f"{c}^{{tree}}") for c in ("refs/old/saved", before)]
+                return before if trees[0] == trees[1] else await github.git(work, "rev-parse", "refs/old/saved")
+            except github.GitHubError:
+                continue
 
     def _earlier(self, job):
         """The job this one continues, skipping any whose agent never ran, say because GitHub was down."""
@@ -439,25 +553,11 @@ class Engine:
                 self.store.update(job["id"], warnings=[
                     "The earlier result is no longer available, so this started from the newest code."])
                 return False, "You are now on the newest version of the main branch, without your earlier changes."
-            shutil.rmtree(work, ignore_errors=True)
-            await github.git(work, "init", "-q", "--bare")
-            await github.git(work, "fetch", "-q", "--no-tags", str(old / "in/repo.bundle"),
-                             "HEAD:refs/old/base", "+refs/heads/*:refs/old/heads/*")
-            base = start = await github.git(work, "rev-parse", "refs/old/base")
-            for name in ("refs/old/heads/" + github.START.removeprefix("refs/heads/"), "refs/old/result"):
-                try:
-                    if name == "refs/old/result":  # made by the sandbox, so it may be anything
-                        if not results.copy_untrusted(old / "out/result.bundle", work / "result.bundle",
-                                                      self.c.max_output_mb * 1024**2):
-                            continue
-                        await github.git(work, "fetch", "-q", "--no-tags", str(work / "result.bundle"),
-                                         f"refs/heads/agent/{earlier['id']}:{name}")
-                    start = await github.git(work, "rev-parse", "-q", "--verify", name)
-                    if name == "refs/old/result" and earlier["status"] in ("timed_out", "failed"):
-                        # Never checked, so check it now even if the agent finds nothing left to do.
-                        (folder / "in/unchecked").touch()
-                except github.GitHubError:
-                    continue
+            base, before = await self._unpack(work, old)
+            start = await self._saved_work(work, old, earlier, before) or before
+            if start != before and earlier["status"] in ("timed_out", "failed", "stuck", "cancelled"):
+                # Never checked, so check it now even if the agent finds nothing left to do.
+                (folder / "in/unchecked").touch()
             bundle.unlink(missing_ok=True)
             await github.pack(work, repo.branch, base, start, bundle)
             self.store.update(job["id"], base_commit=base)
@@ -611,13 +711,24 @@ class Engine:
             if job["pr_branch"]:
                 self.reviews.pushed(repo.github, job["pr_number"])
         except Exception as e:
+            await self._hold_if_shutting_down()
             log.warning("job %s: no pull request: %s", job_id, e)
             self.store.update(job_id, pr_error=str(e)[:1000])
         finally:
             self.publishing.discard(job_id)
 
-    async def _check(self, job, folder, script, env, limit, tail, network="none"):
+    async def _check(self, *args, **options):
         """Runs a script against the result. Returns (exit code, output, timed out)."""
+        for _ in range(3):
+            done = await self._check_once(*args, **options)
+            if done[0] in (125, 137, 143):
+                await self._hold_if_shutting_down()
+            if done[0] != 125:
+                break
+            await asyncio.sleep(2)  # docker itself failed, say because it was being restarted
+        return done
+
+    async def _check_once(self, job, folder, script, env, limit, tail, network="none"):
         name = self._name(job["id"]) + "-check"
         await self._docker("rm", "-f", name)
         env = {"BRANCH": f"agent/{job['id']}", **env}
@@ -666,12 +777,16 @@ class Engine:
 
     async def _inspect(self, job_id):
         """(running, exit code, out of memory), or None if there is no such sandbox."""
-        code, out = await self._docker(
-            "inspect", "-f", "{{.State.Status}} {{.State.ExitCode}} {{.State.OOMKilled}}", self._name(job_id))
-        if code:
+        for tries_left in range(100, -1, -1):  # docker may be restarting, or still starting after a boot
+            code, out = await self._docker(
+                "inspect", "-f", "{{.State.Status}} {{.State.ExitCode}} {{.State.OOMKilled}}", self._name(job_id))
+            if not code:
+                break
             if b"no such" in out.lower():
                 return None
-            raise RuntimeError(f"docker is not responding: {out.decode(errors='replace')[-300:]}")
+            if not tries_left:
+                raise RuntimeError(f"docker is not responding: {out.decode(errors='replace')[-300:]}")
+            await asyncio.sleep(3)
         status, exit_code, oom = out.decode().split()[:3]
         return status not in ("exited", "dead"), int(exit_code), oom == "true"
 

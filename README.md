@@ -27,6 +27,9 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 ./agentctl submit durations "Fix the failing tests" --watch
 ./agentctl list | status ID | diff ID | log ID | cancel ID | stats | health
 ```
+After the first installation, update with `./update.sh`: it lets running jobs finish, starts no new ones meanwhile, gets the
+newest version and restarts the dispatcher. `./agentctl pause` and `resume` do only that part.
+
 To ask for changes to a finished job, continue it: `./agentctl submit --follow ID "Also add a --json option"`.
 The agent keeps the conversation and its earlier work, including work that failed its tests or was cut off.
 
@@ -131,6 +134,18 @@ Closing the chat, or pressing stop, does not stop the job; send `cancel` for tha
 **Anyone who can use this model in Open WebUI can start jobs and open pull requests.** Keep the model
 private to people you trust. If Open WebUI is on the internet, put a second login in front of it.
 
+### Shutdowns, reboots and backups
+While an agent works, its files and conversation are saved every 2 minutes (`checkpoint_s`). If its sandbox is cut off, by a reboot
+or a power failure, the same job goes on from there in a new sandbox. After 5 reboots it is given up. A review simply begins again.
+
+For this to happen by itself after a reboot, three things must start with the computer:
+- **The dispatcher:** `sudo loginctl enable-linger $USER`. Otherwise it waits until you log in.
+- **The proxies:** they do, unless you stopped them.
+- **The model:** if it runs in Docker, `docker update --restart unless-stopped <container>`. Until it answers, jobs wait.
+
+The job database is copied to `data/backups/` once a day, and the newest 7 copies are kept. They are on the same disk, so
+they help against mistakes but not against a broken disk. Copy the folder elsewhere if the history matters to you.
+
 ### Questions and web research
 Ask `coding-agent` a question instead of describing a change, and it replies with a formatted answer and opens no
 pull request. If the repo has `internet = "full"`, it can also search the web and open pages first. For example:
@@ -214,7 +229,11 @@ The check never gets this access, so tests that need a live website will fail th
   containers on this machine, not by your network. The hidden requests chat apps send for titles and
   tags never start a job.
 - **Restarts do not lose work.** Sandboxes run apart from the dispatcher, which reconnects to
-  them. If one is gone, the job is retried up to `max_attempts`.
+  them. If one is gone, the job goes on from its last checkpoint, up to `max_attempts` times, not counting reboots. A
+  checkpoint comes from the sandbox, so it is treated like any other result: opened only by git and OpenCode, and checked at the end.
+- **Secrets are looked for before anything is pushed.** If the changes seem to contain a private key or a well-known kind
+  of token, nothing is sent, and you are told the file but not the secret. In the task and the summary it is cut out. This
+  finds known formats, not passwords in general.
 - **Jobs wait instead of failing** when memory is low or the model is down.
 - **SQLite, not Redis:** one machine and two jobs at a time do not need another server.
 

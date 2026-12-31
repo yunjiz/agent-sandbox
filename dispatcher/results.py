@@ -36,18 +36,24 @@ def copy_untrusted(source, target, limit) -> bool:
     return True
 
 
+def checkpoints(out) -> list[str]:
+    """Names of what the sandbox saved while it worked, newest first. See image/run-task.sh."""
+    found = [int(m[1]) for f in out.glob("checkpoint-*.bundle") if (m := re.fullmatch(r"checkpoint-([1-9]\d{0,5})\.bundle", f.name))]
+    return [f"checkpoint-{n}" for n in sorted(found, reverse=True)[:5]]
+
+
 def copy_session(source, target) -> bool:
     """Copies a saved conversation between two jobs' folders. Returns False if there is no usable one.
 
     Its content is not read here: only OpenCode, inside the next sandbox, does that.
     """
-    name = read_untrusted(source / "session-id", 200).decode(errors="replace").strip()
-    if not re.fullmatch(r"ses_[A-Za-z0-9]{1,100}", name):
-        return False
-    if not copy_untrusted(source / "session.json", target / "session.json", SESSION_LIMIT):
-        return False
-    (target / "session-id").write_text(name + "\n")
-    return True
+    for file in ("session", *checkpoints(source)):
+        name = read_untrusted(source / f"{file}-id", 200).decode(errors="replace").strip()
+        if re.fullmatch(r"ses_[A-Za-z0-9]{1,100}", name) and copy_untrusted(
+                source / f"{file}.json", target / "session.json", SESSION_LIMIT):
+            (target / "session-id").write_text(name + "\n")
+            return True
+    return False
 
 
 def is_regular_file(path) -> bool:
