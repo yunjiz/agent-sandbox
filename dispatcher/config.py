@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 
+NAME = r"[A-Za-z0-9-]+/(?!\.{1,2}$)[A-Za-z0-9._-]+"  # owner/name on GitHub
 LEVELS = ("packages", "allowlist", "full")
 SITE = re.compile(r"(\*\.)?([a-z0-9_-]+\.)+[a-z][a-z0-9-]*")
 
@@ -20,6 +21,7 @@ class Repo:
     setup_command: str = ""
     internet: str = "packages"
     allowed_sites: tuple[str, ...] = ()
+    review: str = "auto"
 
     def __post_init__(self):
         paths = [self.tests_path] if isinstance(self.tests_path, str) else self.tests_path
@@ -28,10 +30,12 @@ class Repo:
             raise ValueError(f"own_tests must be optional or required, not '{self.own_tests}'")
         if bool(self.path) == bool(self.github):
             raise ValueError("a repo needs either path or github, not both")
-        if self.github and not re.fullmatch(r"[A-Za-z0-9-]+/(?!\.{1,2}$)[A-Za-z0-9._-]+", self.github):
+        if self.github and not re.fullmatch(NAME, self.github):
             raise ValueError(f"github must look like owner/name, not '{self.github}'")
         if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9._/-]*", self.branch):
             raise ValueError(f"'{self.branch}' is not a branch name")
+        if self.review not in ("auto", "manual", "off"):
+            raise ValueError(f"review must be auto, manual or off, not '{self.review}'")
         if self.internet not in LEVELS:
             raise ValueError(f"internet must be one of {', '.join(LEVELS)}, not '{self.internet}'")
         if bool(self.allowed_sites) != (self.internet == "allowlist"):
@@ -74,23 +78,30 @@ class Config:
     chat_host: str = ""        # empty: no chat access
     chat_port: int = 8091
     default_repo: str = ""
+    review_repos: tuple[str, ...] = ()  # more GitHub repos where a review may be posted if you ask
     repos: dict[str, Repo] = field(default_factory=dict)
 
     def __post_init__(self):
         if type(self.max_repairs) is not int or not 0 <= self.max_repairs <= 10:
             raise ValueError(f"max_repairs must be a number from 0 to 10, not {self.max_repairs!r}")
+        if type(self.max_running) is not int or self.max_running < 1:
+            raise ValueError(f"max_running must be a number from 1, not {self.max_running!r}")
+        if not isinstance(self.review_repos, (list, tuple)) or not all(re.fullmatch(NAME, str(r)) for r in self.review_repos):
+            raise ValueError('review_repos must be a list like ["owner/name"]')
 
 
 def load(path) -> Config:
     path = Path(path).resolve()
     raw = tomllib.loads(path.read_text())
-    # Your own repos and default can live in config.local.toml, which git ignores.
+    # Your own settings can live in config.local.toml, which git ignores.
     local = path.with_name(path.stem + ".local.toml")
     if local.exists():
         mine = tomllib.loads(local.read_text())
-        if extra := mine.keys() - {"default_repo", "repos", "chat"}:
-            raise ValueError(f"{local.name} may only set default_repo, repos and chat, not {', '.join(sorted(extra))}")
+        if extra := mine.keys() - {"default_repo", "review_repos", "repos", "chat", "limits"}:
+            raise ValueError(f"{local.name} may only set default_repo, review_repos, repos, chat and limits, not {', '.join(sorted(extra))}")
         raw["default_repo"] = mine.get("default_repo", raw.get("default_repo", ""))
+        raw["review_repos"] = mine.get("review_repos", raw.get("review_repos", ()))
+        raw["limits"] = {**raw.get("limits", {}), **mine.get("limits", {})}
         raw["chat"] = {**raw.get("chat", {}), **mine.get("chat", {})}
         raw["repos"] = {**raw.get("repos", {}), **mine.get("repos", {})}
     values = {**raw.get("server", {}), **raw.get("limits", {}), **raw.get("sandbox", {})}
@@ -105,6 +116,7 @@ def load(path) -> Config:
     if chat.get("enabled"):
         values |= {"chat_host": chat.get("host", "172.17.0.1"), "chat_port": chat.get("port", 8091)}
     values["default_repo"] = raw.get("default_repo", "")
+    values["review_repos"] = raw.get("review_repos", ())
     if values["default_repo"] and values["default_repo"] not in values["repos"]:
         raise ValueError(f"default_repo is '{values['default_repo']}', but there is no such repo")
     return Config(**values)

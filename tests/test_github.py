@@ -21,6 +21,7 @@ class FakeGitHub:
     def __init__(self, folder):
         self.pulls, self.logins, self.down, self.slow, self.no_drafts = [], set(), False, 0, False
         self.comments, self.no_comments = [], False
+        self.reviews, self.picky, self.no_reviews = [], False, False
         self.web = folder / "web"
         self.git = self.web / "me/demo.git"
         fake = self
@@ -37,25 +38,39 @@ class FakeGitHub:
                 self.wfile.write(raw)
 
             def do_GET(self):
+                self.path = self.path.replace("/repos/else/where/", "/repos/me/demo/")  # a second name for the same repo
                 fake.logins.add(self.headers["Authorization"])
                 time.sleep(fake.slow)
                 if fake.down:
                     return self.answer(503, {"message": "down"})
                 if m := re.fullmatch(r"/repos/me/demo/pulls/(\d+)", self.path):
                     p = fake.pulls[int(m[1]) - 1]
-                    return self.answer(200, {**p, "head": {"ref": p["head"], "repo": {"full_name": "me/demo"}}})
+                    return self.answer(200, {**p, "base": {"ref": "main", "sha": fake.sha("main")}, "head": {
+                        "ref": p["head"], "repo": {"full_name": "me/demo"}, "sha": fake.sync(int(m[1]), p["head"])}})
+                if m := re.fullmatch(r"/repos/me/demo/pulls/(\d+)/reviews\?per_page=100&page=(\d+)", self.path):
+                    page = int(m[2])
+                    return self.answer(200, [r for n, r in fake.reviews if n == int(m[1])][100 * (page - 1):100 * page])
                 if m := re.match(r"/repos/me/demo/issues/(\d+)/comments\?", self.path):
                     page = int(re.search(r"[?&]page=(\d+)", self.path)[1]) if "&page=" in self.path else 1
                     return self.answer(200, [c for n, c in fake.comments if n == int(m[1])][100 * (page - 1):100 * page])
                 self.answer(200, [p for p in fake.pulls if f"head=me%3A{p['head'].replace('/', '%2F')}&" in self.path])
 
             def do_POST(self):
+                self.path = self.path.replace("/repos/else/where/", "/repos/me/demo/")  # a second name for the same repo
                 new = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 if self.path == "/graphql":
                     if fake.no_drafts:
                         return self.answer(200, {"errors": [{"message": "no"}]})
                     fake.pulls[int(new["variables"]["id"]) - 1]["draft"] = True
                     return self.answer(200, {"data": {}})
+                if m := re.fullmatch(r"/repos/me/demo/pulls/(\d+)/reviews", self.path):
+                    if fake.no_reviews:
+                        return self.answer(403, {"message": "Resource not accessible by personal access token"})
+                    if fake.picky and new.get("comments"):
+                        return self.answer(422, {"message": "Line could not be resolved"})
+                    new["html_url"] = f"https://github.example/me/demo/pull/{m[1]}#review-{len(fake.reviews) + 1}"
+                    fake.reviews.append((int(m[1]), new))
+                    return self.answer(200, new)
                 if m := re.fullmatch(r"/repos/me/demo/issues/(\d+)/comments", self.path):
                     if fake.no_comments:
                         return self.answer(403, {"message": "no"})
@@ -75,17 +90,28 @@ class FakeGitHub:
         self.http = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         threading.Thread(target=self.http.serve_forever, daemon=True).start()
 
+    def sha(self, name):
+        return sh("git", "--git-dir", str(self.git), "rev-parse", name).strip()
+
+    def sync(self, number, branch):
+        """GitHub keeps a copy of every pull request under refs/pull, even after its branch is gone."""
+        if branch in self.branches():
+            sh("git", "--git-dir", str(self.git), "update-ref", f"refs/pull/{number}/head", branch)
+        return self.sha(f"refs/pull/{number}/head")
+
     def branches(self):
-        return sh("git", "--git-dir", str(self.git), "for-each-ref", "--format=%(refname:short)").split()
+        return sh("git", "--git-dir", str(self.git), "for-each-ref", "--format=%(refname:short)", "refs/heads").split()
 
     def show(self, what):
         return sh("git", "--git-dir", str(self.git), "show", "-s", "--format=%an|%s|%P", what).strip()
 
 
 @pytest.fixture
-def hub(tmp_path):
+def hub(tmp_path, request):
     fake = FakeGitHub(tmp_path)
-    server = Server(tmp_path, source='github = "me/demo"',
+    if local := getattr(request, "param", ""):
+        (tmp_path / "config.local.toml").write_text(local)
+    server = Server(tmp_path, source='github = "me/demo"', repo='review = "manual"',
                     sandbox=f'github_api = "http://127.0.0.1:{fake.http.server_port}"\ngithub_web = "file://{fake.web}"')
     fake.git.parent.mkdir(parents=True)
     sh("git", "clone", "-q", "--bare", str(tmp_path / "repo"), str(fake.git))

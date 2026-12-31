@@ -108,7 +108,7 @@ The agent controls everything in `/out`. It could replace a log file with a link
 
 ### Memory and the model
 
-The model uses about 96 of the machine's 121 GB. A sandbox is small by comparison: about 250 MB when sampled during a simple job. That is why the limits are two jobs of 4 GB each. With more jobs, the model's speed would probably become the bottleneck before memory does.
+The model used about 96 of the machine's 121 GB when this was written, with 80% of the memory reserved for it. A sandbox is small by comparison: about 250 MB when sampled during a simple job. That is why the limits are two jobs of 4 GB each. With 60% reserved (about 37 GB left free), six real jobs at once also worked. `max_running` can be set in `config.local.toml`.
 
 ## 6. Networks and proxies
 
@@ -193,6 +193,26 @@ A follow-up is a new job in a new sandbox, linked to the one before it. It gets 
 
 **Your changes come first.** If you push to the pull request while the agent works, nothing is added and you are asked to send the request again. Your title, description and commits are never changed, except that a doubtful result makes the pull request a draft (or adds "[Check carefully]" to its title where drafts are not available).
 
+### Reviews
+
+A passing test only proves what the test checks. So a second agent looks at each new pull request, as a separate job.
+
+1. **Prepare.** The dispatcher fetches the pull request and lists its changes. The reviewer gets the code, the changes and what you asked for, but not the coding agent's conversation or summary, which could talk it into agreeing.
+2. **Find.** It reads the change and tries difficult input. Each finding needs a file, a line and a concrete example of what goes wrong.
+3. **Disprove.** A new conversation gets the list and tries to show that each finding is wrong. Only confirmed ones are kept.
+4. **Check the answer.** The dispatcher drops findings about files that do not exist, keeps the ten most severe, and works out itself which lines GitHub can attach a comment to.
+5. **Show and post.** One GitHub review of the kind "comment", which neither approves nor blocks. A hidden marker makes posting safe to repeat.
+
+| Choice | Reason |
+|---|---|
+| Nothing is fixed until you send `fix` | A false alarm could make good code worse. |
+| Only new pull requests are reviewed automatically | Each review costs a few minutes of model time. |
+| Other jobs go before automatic reviews | Nobody is waiting for those. |
+| A pasted link is reviewed in the chat only | It may be someone else's project. Posting needs `post`, and the repo must be on your list. |
+| No websites, and the repo's own agent instructions are ignored | The code may come from a stranger who wants a good review. |
+
+**How good is it?** In one run with Qwen4-35B on ten small changes, it found all five planted bugs (a lost remainder, a cache that forgets what was read, an extra hotel night, an SQL injection, one page too many) and reported nothing on the five correct ones. A review took 81 to 265 seconds with four or five running at once. Ten small files are not proof for large changes. Repeat it with `tests/evaluate_reviews.py`, for example after changing the model.
+
 ### agent-playground
 
 Jobs that name no repo go to a shared repo in which every project has its own folder, `projects/<name>/`. Its `AGENTS.md` tells agents the rules, and `check.sh` installs and tests only the projects a job changed. The script counts as a test file, so an agent cannot loosen it.
@@ -207,9 +227,10 @@ Open WebUI can talk to any service that looks like an OpenAI-style model, so the
 - **Hidden requests are harmless.** Chat apps quietly ask the selected model for titles and tags. Only streaming requests can start a job, and those requests do not stream.
 - **Agent text appears as code.** A chat page would otherwise load an image the agent links to, and the link itself could carry code out.
 - **Answers are formatted, but disarmed.** When the agent only answers a question, long text shown as code would be hard to read. So formatting is kept, while images, HTML and special code blocks are disabled, and links show their full address.
+- **Reviews are short sentences, so they are formatted too.** Everything that could mention someone, link or load is switched off in them.
 - **Its own key and address.** The chat address is reachable from containers on the machine but not from the network, and its key works only for chatting.
 
-Closing the chat does not stop a job. The commands are `status`, `diff`, `log`, `cancel`, `pr`, `list`, `/new <task>` and `/repo <name> <task>`.
+Closing the chat does not stop a job. The commands are `status`, `diff`, `log`, `cancel`, `pr`, `review`, `fix`, `post`, `list`, `/new <task>` and `/repo <name> <task>`.
 
 ### Questions and web research
 
@@ -237,6 +258,7 @@ The same agent also answers questions. If the repo has `internet = "full"`, it c
 | The agent deletes or reads your files | Only a copy of one repo is in the container | Containers share the host's kernel, so a kernel flaw could allow an escape |
 | Text on a web page or in a file tricks the agent | No secrets, narrow network, human review | It can still write bad code, or leak the repo if websites are allowed |
 | Stolen GitHub token | Never in the sandbox; limited to chosen repos | Anyone with your host account can read it |
+| Code that tells the reviewer to approve | Told to report such text; a review approves nothing | It may still miss a real problem, so read the diff yourself |
 | Agent fakes success | Original tests in a clean container | Code under test could fool its own test run, so read the diff |
 | Malicious package | Runs only in a sandbox; new npm releases are delayed | pip has no delay here, and a bad package can end up in your project |
 | Someone gets into the chat | Login, separate key, only listed repos | They could start jobs, so add a second login in front of a public site |
@@ -260,6 +282,7 @@ Planning began on December 29, 2026. The system was built on December 30 as a ba
 | PR 9 | Automatic repairs | 125 |
 | PR 10 | Tests on GitHub | 125 |
 | PR 11 and the next | Web search, questions and formatted answers | 148 |
+| Reviews | A second agent reviews pull requests | 190 |
 
 ### Problems found along the way
 
@@ -275,7 +298,7 @@ Planning began on December 29, 2026. The system was built on December 30 as a ba
 
 ## 13. Tests and results
 
-**148 automated tests** run in about two minutes. Most start a real dispatcher and real containers, but replace the AI with a scripted agent that behaves badly on demand: it lies, cheats on tests, hangs, floods the disk, forges results or crashes. That makes failures repeatable, which a real model would not. GitHub is replaced by a stand-in.
+**190 automated tests** run in about two minutes. Most start a real dispatcher and real containers, but replace the AI with a scripted agent that behaves badly on demand: it lies, cheats on tests, hangs, floods the disk, forges results or crashes. That makes failures repeatable, which a real model would not. GitHub is replaced by a stand-in.
 
 GitHub Actions runs all of them for every pull request, on GitHub's own machines and without any secrets.
 
@@ -288,6 +311,7 @@ GitHub Actions runs all of them for every pull request, on GitHub's own machines
 | test_chat.py | 6 | Replies that continue a job, hidden requests, separate keys |
 | test_repair.py | 20 | Repairs that work, give up, are cancelled or survive a restart |
 | test_threads.py | 13 | Older databases, linked jobs, continued conversations and work, unsafe session files |
+| test_review.py | 42 | Findings that are kept or dropped, posting once, hostile answers, links, fixing |
 | test_web.py | 23 | Web access, questions, hostile answers |
 | test_packages.py | 5 | Installs work, and 14 ways around the mirror do not |
 

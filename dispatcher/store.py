@@ -46,6 +46,13 @@ ADDED = {
     "base_commit": "TEXT",                   # the original code, which results are checked against
     "pr_branch": "TEXT",                     # set if this job adds to a pull request that was already open
     "repair": "INTEGER NOT NULL DEFAULT 0",  # 0: you asked for it. 1, 2...: automatic repair of its parent
+    # Only for reviews:
+    "pr_repo": "TEXT",                       # owner/name on GitHub, which may be a repo that is not in the config
+    "review_commit": "TEXT",
+    "findings": "TEXT",                      # what is left after our checks, see review.judge
+    "post_review": "INTEGER NOT NULL DEFAULT 0",  # 1: post it when done. 0: only show it
+    "review_url": "TEXT",                    # set once it is on GitHub
+    "background": "INTEGER NOT NULL DEFAULT 0",  # 1: nobody asked for it, so it lets other jobs go first
     "start_note": "TEXT",                    # for you: why a follow-up did not build on the earlier work
 }
 KINDS = ("code", "plan", "review")
@@ -93,10 +100,11 @@ class Store:
             return None
         job = dict(row)
         job["warnings"] = json.loads(job["warnings"])
+        job["findings"] = json.loads(job["findings"]) if job["findings"] else None
         job["cancel_requested"] = bool(job["cancel_requested"])
         return job
 
-    def add(self, repo, task, timeout_s, key=None, parent_id=None, kind="code", repair=0):
+    def add(self, repo, task, timeout_s, key=None, parent_id=None, kind="code", repair=0, **more):
         """Returns (job, created). A repeated key returns the first job instead."""
         if kind not in KINDS:
             raise ValueError(f"unknown kind of job: {kind}")
@@ -114,6 +122,8 @@ class Store:
             "INSERT INTO jobs(id,repo,task,timeout_s,idempotency_key,status,created_at,parent_id,thread_id,kind,repair) "
             "VALUES(?,?,?,?,?,'queued',?,?,?,?,?)",
             (job_id, repo, task, timeout_s, key, time.time(), parent_id, parent["thread_id"] if parent else job_id, kind, repair))
+        if more:
+            self.update(job_id, **more)
         return self.get(job_id), True
 
     def get(self, job_id):
@@ -148,9 +158,25 @@ class Store:
             job = self.get(job["parent_id"])
         return job
 
+    def by_pull(self, repo, number):
+        """The newest coding job on a pull request, if this system made it."""
+        return self._dict(self.db.execute(
+            "SELECT * FROM jobs WHERE kind='code' AND repo=? AND pr_number=? AND pr_url IS NOT NULL "
+            "ORDER BY created_at DESC, rowid DESC LIMIT 1", (repo, number)).fetchone())
+
+    def unfinished_review(self, pr_repo, number):
+        return self._dict(self.db.execute(
+            "SELECT * FROM jobs WHERE kind='review' AND pr_repo=? COLLATE NOCASE AND pr_number=? AND finished_at IS NULL",
+            (pr_repo, number)).fetchone())
+
+    def reviewed_by(self, job):
+        """The automatic review of the pull request that this job opened, if there is one."""
+        return self._dict(self.db.execute(
+            "SELECT * FROM jobs WHERE parent_id=? AND kind='review' AND background=1", (job["id"],)).fetchone())
+
     def next_queued(self):
         return self._dict(self.db.execute(
-            "SELECT * FROM jobs WHERE status='queued' ORDER BY created_at, rowid LIMIT 1").fetchone())
+            "SELECT * FROM jobs WHERE status='queued' ORDER BY background, created_at, rowid LIMIT 1").fetchone())
 
     def active(self):
         return [self._dict(r) for r in self.db.execute("SELECT * FROM jobs WHERE status IN (?,?,?)", ACTIVE)]

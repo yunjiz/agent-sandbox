@@ -3,8 +3,9 @@
 # /in (read-only) holds repo.bundle and task.txt; /out receives the results.
 # A follow-up also has session.json and session-id (the earlier conversation), history.txt
 # (a summary, in case that cannot be loaded) and note.txt (what the code is now).
-# MODE is the kind of job: code (the default), plan or review. SEARCH=1 allows web search.
+# MODE is the kind of job: code (the default) or plan. Reviews have their own script. SEARCH=1 allows web search.
 set -uo pipefail
+[ "${MODE:-code}" != review ] || exec run-review
 git config --global user.name  "sandbox-agent"
 git config --global user.email "agent@sandbox.invalid"
 # Never commit downloaded packages, even if the repo forgot to ignore them.

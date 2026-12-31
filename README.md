@@ -64,13 +64,31 @@ The task and the agent's summary are shown in the pull request, so on a public r
 repo, so workflows triggered by pushes or pull requests run the agent's code with those secrets.
 Remove the secrets or limit those workflows first.
 
+### Reviews
+A second agent reviews every new pull request once. It never sees the coding agent's conversation, tries the code
+out, and then tries to disprove its own findings. What survives is posted on the pull request, with an example of what
+goes wrong. A review never blocks, approves, merges or fixes anything: you decide.
+
+| In the chat | On the command line | What it does |
+|---|---|---|
+| `fix 1 3`, `fix high` or `fix all` | `./agentctl fix ID 1 3` | The coding agent checks and fixes these findings in the same pull request |
+| `review` | `./agentctl review ID` | Reviews the newest version, for example after a fix |
+| `review <link>` | `./agentctl review LINK` | Reviews any pull request your token can read, and shows the result only to you |
+| `post` | `./agentctl post ID` | Puts that review on GitHub |
+
+Set `review = "manual"` for a repo to review only when you ask, or `"off"`. `post` works for the repos in your config. To
+allow more, add `review_repos = ["owner/name"]` at the top of `config.local.toml`, and give your GitHub token access to them.
+
+**Reviews appear under your GitHub account**, because they use your token. Each one says that an AI wrote it.
+The reviewer gets no websites, whatever the repo's `internet` setting, as the code may come from a stranger.
+
 ### A default repo for new projects
 Jobs that name no repo go to `default_repo`, so one shared repo can hold everything your agents make:
 ```
 ./agentctl submit "Create a Python project called wordfreq that ..."
 ```
 To set this up, copy `monorepo-template/` into a new GitHub repo, then create `config.local.toml`
-(git ignores it, so your settings stay yours):
+(git ignores it, so your settings stay yours; it can also hold your own `[limits]`):
 ```toml
 default_repo = "playground"
 
@@ -130,11 +148,13 @@ The check never gets this access, so tests that need a live website will fail th
 | `dispatcher/engine.py` | Schedules, runs, watches and checks jobs |
 | `dispatcher/results.py` | Reads the sandbox's files, which are never trusted |
 | `dispatcher/__main__.py` | The HTTP API |
+| `dispatcher/review.py` | Reviews: which findings to keep, how to show, post and fix them |
 | `dispatcher/github.py` | Fetches code and opens pull requests; the only user of the GitHub token |
 | `proxy/packages.conf` | Read-only npm and PyPI mirrors |
 | `proxy/internet.py` | Optional access to websites, per job |
 | `dispatcher/chat.py` | Makes jobs available as a chat model |
 | `image/run-task.sh` | What happens inside a sandbox |
+| `image/run-review.sh` | The same for a review: find problems, then try to disprove them |
 | `image/instructions.md` | What every agent is told about how its work is checked |
 
 ## How a job ends
@@ -163,6 +183,9 @@ The check never gets this access, so tests that need a live website will fail th
 - **Repairs change nothing about the check.** The agent may try again, but the dispatcher still decides, with
   the original tests. Each retry and its place in the queue are saved together with the failed result, so a crash
   neither loses nor repeats one.
+- **The reviewer is not trusted either.** Its findings must name a real file and survive a second look in a new conversation. Their
+  text is disarmed before it is shown or posted, and reaches the coding agent only when you send `fix`, or as a note marked as
+  unverified. The repo's own `AGENTS.md` is ignored in a review, because the pull request could have changed it.
 - **Follow-ups are checked against the original code**, not the previous turn. Otherwise an agent could
   weaken a test in one turn and be judged by it in the next. This also means tests you edit yourself in an
   open pull request are put back for the check; merge them to `main` first if a follow-up needs them.

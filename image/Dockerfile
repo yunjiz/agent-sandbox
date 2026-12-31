@@ -11,8 +11,11 @@ COPY opencode /usr/local/bin/opencode
 COPY opencode.jsonc /home/node/.config/opencode/opencode.jsonc
 COPY instructions.md /usr/local/share/agent-instructions.md
 COPY web.md /usr/local/share/agent-web.md
+COPY review.md /usr/local/share/agent-review.md
+COPY review-check.md /usr/local/share/agent-review-check.md
 COPY run-task.sh /usr/local/bin/run-task
-RUN chmod 755 /usr/local/bin/opencode /usr/local/bin/run-task \
+COPY run-review.sh /usr/local/bin/run-review
+RUN chmod 755 /usr/local/bin/opencode /usr/local/bin/run-task /usr/local/bin/run-review \
  && mkdir -p /workspace && chown -R node:node /workspace /home/node
 # npm and pip use the read-only mirrors (proxy/packages.conf). npm also skips
 # releases younger than 3 days, since hijacked packages are usually caught by then.
