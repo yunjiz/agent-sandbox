@@ -1,5 +1,8 @@
 # Sandbox image: one container from this image = one coding job.
 FROM node:24-bookworm-slim
+# The sandbox's user gets the same id as yours, so that it can write its results.
+ARG AGENT_UID=1000
+RUN [ "$AGENT_UID" -ge 1000 ] && usermod -u "$AGENT_UID" node
 RUN apt-get update && apt-get install -y --no-install-recommends \
       git ca-certificates curl jq ripgrep build-essential \
       python3 python3-venv python3-pip python3-pytest \
@@ -20,7 +23,7 @@ ENV npm_config_registry=http://npm-registry/ npm_config_audit=false npm_config_f
     PATH=/home/node/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 # OpenCode's own background requests are not the agent's, so keep them out of the site log.
 ENV OPENCODE_DISABLE_MODELS_FETCH=1 OPENCODE_DISABLE_AUTOUPDATE=1
-# Never root inside the sandbox (this user is uid 1000).
+# Never root inside the sandbox.
 USER node
 WORKDIR /workspace
 ENTRYPOINT ["run-task"]

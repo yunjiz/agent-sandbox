@@ -1,4 +1,5 @@
 # Agent sandbox
+[![Tests](https://github.com/yunjiz/agent-sandbox/actions/workflows/tests.yml/badge.svg)](https://github.com/yunjiz/agent-sandbox/actions/workflows/tests.yml)
 
 Sends coding tasks to OpenCode and a local Qwen4 model. Every job runs in its own
 disposable container, and its result is re-tested before it counts as a success.
@@ -197,6 +198,9 @@ The check never gets this access, so tests that need a live website will fail th
 .venv/bin/pip install -r requirements-dev.txt
 docker build -t agent-sandbox:fake tests/fake-agent && .venv/bin/pytest -n 6
 ```
+GitHub runs all tests for every pull request, with the scripted agent and a stand-in for the model
+(`tests/fake-model.py`), on its own machines.
+
 To test a change without touching a running dispatcher, work in a separate git worktree and build
 images under other names. Do not run `setup.sh` there: it would point the shared proxies at that folder.
 ```
