@@ -15,6 +15,7 @@ from pydantic import BaseModel, Field
 
 from . import chat, config, results
 from .engine import Engine
+from .review import CHOICE, Problem, find_link
 from .store import FINISHED, Conflict
 
 
@@ -24,6 +25,14 @@ class NewJob(BaseModel):
     timeout_s: int | None = Field(None, ge=10)
     idempotency_key: str | None = Field(None, min_length=1, max_length=200)
     parent_id: str | None = None
+
+
+class NewReview(BaseModel):
+    target: str = Field(min_length=1, max_length=500)  # a job id or a pull request link
+
+
+class Choice(BaseModel):
+    findings: str = Field(pattern=f"^({CHOICE})$")
 
 
 def load_token(path):
@@ -75,7 +84,7 @@ def create_app(cfg):
     @app.get("/repos")
     async def repos():
         return {n: {"default": n == cfg.default_repo, "test_command": r.test_command, "tests_path": r.tests_path,
-                    "github": r.github, "internet": r.internet, "allowed_sites": r.allowed_sites} for n, r in cfg.repos.items()}
+                    "github": r.github, "internet": r.internet, "allowed_sites": r.allowed_sites, "review": r.review} for n, r in cfg.repos.items()}
 
     @app.get("/stats")
     async def stats():
@@ -87,6 +96,8 @@ def create_app(cfg):
         repo = new.repo or (parent["repo"] if parent else cfg.default_repo)
         if repo not in cfg.repos:
             raise HTTPException(400, f"unknown repo '{repo}'; choose one of: {', '.join(cfg.repos) or '(none)'}")
+        if parent and parent["kind"] == "review":
+            raise HTTPException(400, "a review cannot be continued; use /jobs/ID/fix, or continue the coding job")
         repeated = new.idempotency_key and state["engine"].store.by_key(new.idempotency_key)
         if parent and not repeated:
             if parent["repo"] != repo:
@@ -113,7 +124,39 @@ def create_app(cfg):
         while (j := find(job_id))["status"] not in FINISHED and time.monotonic() < deadline:
             await asyncio.sleep(0.5)
         following = state["engine"].store.repaired_by(j)
-        return {**j, "repaired_by": following and following["id"]}
+        review = state["engine"].store.reviewed_by(j)
+        return {**j, "repaired_by": following and following["id"], "reviewed_by": review and review["id"]}
+
+    @app.post("/reviews", status_code=202)
+    async def review(new: NewReview):
+        """Reviews a pull request. By link, the result is only shown; for a job's own, it is also posted."""
+        reviews = state["engine"].reviews
+        try:
+            if job := state["engine"].store.get(new.target):
+                return reviews.again(job)
+            if not (link := find_link(new.target)):
+                raise HTTPException(400, "give a job id, or a link like https://github.com/owner/name/pull/1")
+            return reviews.start(*link, f"Review {new.target}", False)
+        except Problem as e:
+            raise HTTPException(409, str(e))
+
+    @app.post("/jobs/{job_id}/post")
+    async def post_review(job_id: str):
+        reviews = state["engine"].reviews
+        try:
+            job = reviews.finished(find(job_id))
+            await reviews.post(job)
+        except Problem as e:
+            raise HTTPException(409, str(e))
+        return find(job["id"])
+
+    @app.post("/jobs/{job_id}/fix", status_code=202)
+    async def fix(job_id: str, choice: Choice):
+        """Asks the coding agent to fix findings: "all", a severity, or numbers such as "1 3"."""
+        try:
+            return state["engine"].reviews.fix(find(job_id), choice.findings)
+        except Problem as e:
+            raise HTTPException(409, str(e))
 
     @app.post("/jobs/{job_id}/cancel")
     async def cancel(job_id: str):
@@ -126,7 +169,7 @@ def create_app(cfg):
         job = find(job_id)
         if job["pr_url"]:
             return job
-        if job["status"] not in ("succeeded", "tests_failed"):
+        if job["kind"] != "code" or job["status"] not in ("succeeded", "tests_failed"):
             raise HTTPException(409, f"a job that is '{job['status']}' has nothing to publish")
         if busy := state["engine"].working_on(job["thread_id"]):
             raise HTTPException(409, f"job {busy['id']} is still working on this")

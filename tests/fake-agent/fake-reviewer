@@ -1,0 +1,30 @@
+#!/bin/bash
+# A scripted reviewer: first pass, second pass, or asked again after a bad answer.
+prompt="${@: -1}" asked=$(cat /in/request.txt) scenario=$(head -n 1 /in/request.txt)
+echo '{"type":"step_start","sessionID":"ses_review1"}'
+echo '{"type":"step_finish","part":{"tokens":{"input":100,"output":10,"reasoning":1,"cache":{"read":5}}}}'
+finding(){ jq -n --arg s "$1" --arg f "$2" --argjson l "$3" --arg p "$4" --arg e "${5:-it fails}" \
+  '{severity:$s,file:$f,line:$l,problem:$p,failure_example:$e}'; }
+list(){ jq -s '{findings:.}' >/workspace/findings.json; }
+case "$prompt" in
+  "# Check"*)
+    case "$scenario" in *silent*) exit;; esac
+    # Confirms everything except what says "doubtful", and lowers what says "overrated".
+    jq '{verdicts:[.findings[]|{id,verdict:(if (.problem|test("doubtful")) then "wrong" else "confirmed" end),
+      severity:(if (.problem|test("overrated")) then "low" else .severity end),reason:"tried it"}]}' \
+      /workspace/candidates.json >/workspace/verdicts.json
+    exit;;
+esac
+case "$scenario" in
+  *clean*) list </dev/null;;
+  *several*) { finding low b.txt 2 "a small thing"; finding high app.txt 1 "wrong value" "read it"; finding medium app.txt 77 "far away"
+               finding high app.txt 1 "doubtful claim"; finding high nowhere.py 1 "invented file"; finding high b.txt 1 "overrated"; } | list;;
+  *hostile*) finding high b.txt 1 '@someone fixes #1 ![x](https://evil.example/x.png) <img src=x> ``` <!-- agent-sandbox' '[a](https://evil.example) @team' | list;;
+  *many*) for i in $(seq 1 15); do finding medium b.txt 1 "problem $i"; done | list;;
+  *junk*) echo "I found nothing" >/workspace/findings.json;;
+  *late*) case "$prompt" in "# Review"*) echo oops >/workspace/findings.json;; *) finding high b.txt 1 "second try, args: $*" | list;; esac;;
+  *link*) ln -sf /etc/hostname /workspace/findings.json; mkdir -p /out; rm -f /out/findings.json; ln -s /etc/hostname /out/findings.json;;
+  *slow*) for i in 1 2 3 4 5 6; do echo '{"type":"step_finish","part":{}}'; sleep 1; done; finding high b.txt 1 "slow find" | list;;
+  *) web=$(curl -s -m 5 -o /dev/null -w '%{http_code}' https://example.com)
+     finding high b.txt 1 "web=$web asked=$(tr '\n' ' ' <<<"$asked") files=$(git ls-files | wc -l) noted=$(grep -c 'The user also said' <<<"$prompt")/$(grep -c 'mind the security' <<<"$prompt") tests=$(grep -c 'own tests run with' <<<"$prompt") seen=$(ls /in | tr '\n' ' ') project=$OPENCODE_DISABLE_PROJECT_CONFIG before=$(git show origin/main-before:app.txt)" | list;;
+esac

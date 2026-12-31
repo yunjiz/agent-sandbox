@@ -7,17 +7,21 @@ import base64
 import json
 import os
 import re
+import shutil
 import stat
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 
+PATCH_LIMIT = 1_000_000  # characters a reviewer has to read
 AUTHOR = ("agent-sandbox", "agent-sandbox@users.noreply.invalid")
 
 
 class GitHubError(Exception):
-    pass
+    def __init__(self, text, code=None):
+        super().__init__(text)
+        self.code = code
 
 
 def read_token(path):
@@ -62,6 +66,20 @@ def describe(job, test_command, passed):
 
 def fence_inline(text):
     return "`" + clean(text).replace("`", "'").replace("\n", " ") + "`"
+
+
+def plain(text):
+    """Turns an agent's sentence into Markdown that is easy to read but does nothing.
+
+    `code` stays code. Everywhere else, formatting is switched off, and an invisible character breaks up
+    whatever GitHub or a chat app would act on: @people, #12, links and images.
+    """
+    def off(part):
+        part = re.sub(r"([\\`*_\[\]<>~|!$&])", r"\\\1", part)
+        part = re.sub(r"(?i)(@|#|://|\bwww\.|\bgh-)", "\\1\u200b", part)
+        return re.sub(r"^(\s*)([-+=]|\d+[.)])", "\\1\u200b\\2", part)
+    pieces = re.split(r"(`[^`]+`)", " ".join(clean(text).split()))
+    return "".join(p if i % 2 else off(p) for i, p in enumerate(pieces))
 
 
 async def git(copy, *args, env=None, settings=None):
@@ -159,6 +177,65 @@ class GitHub:
             (work / "objects/info/alternates").write_text(f"{copy.resolve()}/objects\n")
             await pack(work, branch, base, head, bundle)
         return base, head
+
+    async def prepare_review(self, repo, pull, bundle, work, keep):
+        """Gets a pull request's code, for reading only. Returns (its newest commit, the changes, all file names).
+
+        The copy of a repo that is not in the config is not kept.
+        """
+        copy, base, ref = self._copy(repo) if keep else work, pull["base"]["ref"], f"refs/review/{pull['number']}"
+        try:
+            async with self._lock(repo):
+                if not (copy / "HEAD").exists():
+                    copy.mkdir(parents=True, exist_ok=True)
+                    await self._git(copy, "init", "-q", "--bare")
+                await self._git(copy, "fetch", "-q", "--no-tags", f"{self.web}/{repo}.git",
+                                f"+refs/heads/{base}:refs/review/base", f"+refs/pull/{pull['number']}/head:{ref}")
+                head = await self._git(copy, "rev-parse", ref)
+                start = await self._git(copy, "merge-base", "refs/review/base", ref)
+                if start == head:  # merged: compare with what the pull request was made from
+                    start = await self._git(copy, "merge-base", pull["base"]["sha"], ref)
+                patch = await self._git(copy, "-c", "core.quotePath=false", "diff", "-M", "--no-ext-diff", "--no-color", start, head)
+                files = await self._git(copy, "ls-tree", "-r", "--name-only", "-z", head)
+                if keep:
+                    work = work.with_name("pack.git")
+                    await git(work, "init", "-q", "--bare")
+                    (work / "objects/info/alternates").write_text(f"{copy.resolve()}/objects\n")
+                await pack(work, "main", start, head, bundle)
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+        if not patch:
+            raise GitHubError("this pull request changes nothing")
+        if len(patch) > PATCH_LIMIT:
+            raise GitHubError(f"this pull request is too large to review ({len(patch) // 1000} KB of changes)")
+        return head, patch + "\n", files
+
+    async def post_review(self, repo, number, commit, job_id, write):
+        """Posts a review that neither approves nor blocks. Safe to repeat. Returns its address."""
+        if not self.token():
+            raise GitHubError("there is no GitHub token; run ./agentctl github-token")
+        return await asyncio.to_thread(self._post_review, repo, number, commit, job_id, write)
+
+    def _post_review(self, repo, number, commit, job_id, write):
+        marker, path = f"<!-- agent-sandbox review {job_id} -->", f"/repos/{repo}/pulls/{number}/reviews"
+        page, found = 1, [None] * 100
+        while len(found) == 100:
+            found = self.request("GET", f"{path}?per_page=100&page={page}")
+            for r in found:
+                if marker in (r.get("body") or ""):
+                    return r["html_url"]
+            page += 1
+        newer = self.request("GET", f"/repos/{repo}/pulls/{number}")["head"]["sha"] != commit
+        body, comments = write(newer, True)
+        new = {"event": "COMMENT", "commit_id": commit, "body": f"{marker}\n{body}", "comments": comments}
+        try:
+            return self.request("POST", path, new)["html_url"]
+        except GitHubError as e:
+            if e.code != 422:
+                raise
+            # GitHub did not accept a line or the commit, say after a forced push. Say it all in the main text.
+            body, _ = write(newer, False)
+            return self.request("POST", path, {"event": "COMMENT", "body": f"{marker}\n{body}"})["html_url"]
 
     async def _commit(self, copy, base, ref, job):
         """The agent's result as one commit by the dispatcher. The same job always gives the same commit."""
@@ -266,7 +343,7 @@ class GitHub:
 
     def request(self, method, path, body=None):
         request = urllib.request.Request(self.api + path, method=method, headers={
-            "Authorization": f"Bearer {self.token()}", "Accept": "application/vnd.github+json",
+            **({"Authorization": f"Bearer {token}"} if (token := self.token()) else {}), "Accept": "application/vnd.github+json",
             "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "agent-sandbox"},
             data=json.dumps(body).encode() if body is not None else None)
         try:
@@ -276,6 +353,6 @@ class GitHub:
             text = e.read(2000).decode(errors="replace")
             hint = {401: " (is the token still valid?)", 403: " (does the token allow pull requests?)",
                     404: " (does the token include this repo?)"}.get(e.code, "")
-            raise GitHubError(f"GitHub answered {e.code}{hint}: {text[:400]}") from None
+            raise GitHubError(f"GitHub answered {e.code}{hint}: {text[:400]}", e.code) from None
         except (urllib.error.URLError, TimeoutError) as e:
             raise GitHubError(f"could not reach GitHub: {e}") from None

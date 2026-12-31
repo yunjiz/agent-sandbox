@@ -2,6 +2,7 @@ r"""Runs queued jobs in sandboxes and decides how each one ended.
 
 queued -> running -> verifying -> (publishing ->) succeeded | tests_failed
                  \-> no_changes | failed | timed_out | stuck | cancelled
+A review skips the checks: running -> (publishing ->) succeeded.
 """
 import asyncio
 import fcntl
@@ -15,7 +16,7 @@ import time
 import urllib.request
 from pathlib import Path
 
-from . import github, results
+from . import github, results, review
 from .config import SEARCH_SITE, Config
 from .store import NO_CHANGES, Store, pr_number
 
@@ -94,6 +95,7 @@ class Engine:
                                     config.github_api, config.github_web)
         self.publishing = set()
         self.store = Store(config.data_dir / "jobs.db")
+        self.reviews = review.Reviews(self)
         self.tasks: dict[str, asyncio.Task] = {}
         self.waiting_reason = None
         self._wake = asyncio.Event()
@@ -132,8 +134,8 @@ class Engine:
 
     # ---- used by the API ----
 
-    def submit(self, repo, task, timeout_s, key, parent_id=None, kind="code"):
-        job, created = self.store.add(repo, task, timeout_s, key, parent_id, kind)
+    def submit(self, repo, task, timeout_s, key, parent_id=None, kind="code", **more):
+        job, created = self.store.add(repo, task, timeout_s, key, parent_id, kind, **more)
         self._wake.set()
         return job, created
 
@@ -197,7 +199,7 @@ class Engine:
         if free < self.c.min_free_memory_gb:
             return f"low memory: {free:.1f} GB available, {self.c.min_free_memory_gb} needed"
         proxies = [self.c.proxy, self.c.package_proxy]
-        if (repo := self.c.repos.get(job["repo"])) and repo.internet != "packages":
+        if (repo := self.c.repos.get(job["repo"])) and repo.internet != "packages" and job["kind"] != "review":
             proxies.append(self.c.internet_proxy)
         if repo and repo.github:
             try:
@@ -247,13 +249,16 @@ class Engine:
                 ending = await self._run_agent(self.store.get(job_id))
                 await self._remove(job_id)
                 self._close_internet(self.store.get(job_id))
+                is_review = self.store.get(job_id)["kind"] == "review"
+                ending = ending or is_review and self.reviews.conclude(self.store.get(job_id))
                 if ending:
                     return self._finish(job_id, ending[0], detail=ending[1])
-                self.store.update(job_id, status="verifying")
+                self.store.update(job_id, status="publishing" if is_review else "verifying")
             if self.store.get(job_id)["status"] == "verifying":
                 await self._verify(self.store.get(job_id))
             if self.store.get(job_id)["status"] == "publishing":
-                await self.publish(self.store.get(job_id), passed=True)
+                job = self.store.get(job_id)
+                await (self.reviews.post(job) if job["kind"] == "review" else self.publish(job, passed=True))
                 self._finish(job_id, "succeeded")
         except asyncio.CancelledError:
             raise  # the dispatcher is stopping; leave the sandbox alone
@@ -262,7 +267,8 @@ class Engine:
         except Exception as e:
             log.exception("job %s", job_id)
             await self._remove(job_id)
-            self._finish(job_id, "failed", detail=f"dispatcher error: {e}"[:1000])
+            what = "" if isinstance(e, github.GitHubError) else "dispatcher error: "
+            self._finish(job_id, "failed", detail=f"{what}{e}"[:1000])
 
     async def _run_agent(self, job):
         """Runs the agent. Returns (status, detail) if the job is over, else None."""
@@ -311,27 +317,37 @@ class Engine:
             text = results.read_untrusted(folder / "out/agent.log", 1000, tail=True).decode(errors="replace")
             reason = "ran out of memory" if oom else seen["error"] or text.strip() or "no error message"
             return "failed", f"agent exited with code {exit_code}: {reason}"
+        if job["kind"] == "review":
+            return None
         if not results.is_regular_file(folder / "out/result.bundle"):
             return "no_changes", seen["error"] or NO_CHANGES
         return None
 
     async def _start_sandbox(self, job, folder):
-        repo = self.c.repos.get(job["repo"])
-        if not repo:
+        repo, is_review = self.c.repos.get(job["repo"]), job["kind"] == "review"
+        if not repo and not is_review:
             raise RuntimeError(f"repo '{job['repo']}' is no longer in config.toml")
         shutil.rmtree(folder, ignore_errors=True)
         (folder / "in").mkdir(parents=True)
         (folder / "out").mkdir()
         (folder / "in/task.txt").write_text(job["task"])
-        await self._prepare_code(job, repo, folder)
-        internet = self._open_internet(job["id"], repo) if repo.internet != "packages" else []
-        if repo.internet == "full" or SEARCH_SITE in repo.allowed_sites:
-            internet += ["-e", "SEARCH=1"]
+        extra = []
+        if is_review:  # no websites, whatever the repo's setting: the code may be a stranger's
+            await self.reviews.prepare(job, folder)
+            if not job["background"]:
+                extra = ["-e", f"NOTE={job['task'][:2000]}"]
+        else:
+            await self._prepare_code(job, repo, folder)
+            if repo.internet != "packages":
+                extra = self._open_internet(job["id"], repo)
+            if repo.internet == "full" or SEARCH_SITE in repo.allowed_sites:
+                extra += ["-e", "SEARCH=1"]
         code, out = await self._docker(
             "run", "-d", "--name", self._name(job["id"]), "--network", self.c.network,
             *self._limits(), "--log-opt", "max-size=1m",
             "-e", f"JOB_ID={job['id']}", "-e", f"MODE={job['kind']}", "-e", time.strftime("NOW=%A %Y-%m-%d %H:%M (UTC%z)"), "-e", f"AGENT_TIMEOUT={job['timeout_s']}",
-            "-e", f"SETUP_CMD={repo.setup_command}", "-e", f"TEST_CMD={repo.test_command}", "-e", f"SETUP_TIMEOUT={self.c.setup_timeout_s}", *internet,
+            "-e", f"SETUP_CMD={repo.setup_command if repo else ''}", "-e", f"TEST_CMD={repo.test_command if repo else ''}",
+            "-e", f"SETUP_TIMEOUT={self.c.setup_timeout_s}", *extra,
             "-v", f"{folder}/in:/in:ro", "-v", f"{folder}/out:/out", self.c.image)
         if code:
             raise RuntimeError(f"could not start the sandbox: {out.decode(errors='replace')[-500:]}")
@@ -350,7 +366,7 @@ class Engine:
             results.copy_session(self.folder(earlier) / "out", folder / "in")
             (folder / "in/history.txt").write_text(self._history(job))
             continued, note = await self._continue_code(job, repo, folder, earlier)
-            (folder / "in/note.txt").write_text(note)
+            (folder / "in/note.txt").write_text(note + self.reviews.note(job, earlier))
         if continued:
             return
         if repo.github:
@@ -559,7 +575,10 @@ class Engine:
                 url = await self.github.add_to_pull(repo.github, job["pr_number"], base, bundle, job, body, doubtful)
             else:
                 url = await self.github.publish(repo.github, repo.branch, base, bundle, job, body, doubtful)
-            self.store.update(job_id, pr_url=url, pr_number=pr_number(url), pr_error=None)
+            with self.store.together():
+                self.store.update(job_id, pr_url=url, pr_number=pr_number(url), pr_error=None)
+                if passed and not job["pr_branch"]:  # a new pull request; later versions are reviewed if you ask
+                    self.reviews.published(job, url, pr_number(url))
         except Exception as e:
             log.warning("job %s: no pull request: %s", job_id, e)
             self.store.update(job_id, pr_error=str(e)[:1000])

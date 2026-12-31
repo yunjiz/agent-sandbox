@@ -41,12 +41,20 @@ def show(job):
         print("  WARNING:", clean(w))
     if job["detail"]:
         print("  detail:", clean(job["detail"]))
+    if job["findings"]:
+        for f in job["findings"]["items"]:
+            print(f"\n  {f['n']}. {f['severity'].upper()}  {clean(f['file'])}:{f['line'] or '?'}\n     {clean(f['problem'])}"
+                  f"\n     Example: {clean(f['failure_example'])}")
+        print(f"\n  {len(job['findings']['items'])} finding(s); {job['findings']['disproved']} more did not survive the second check")
+        print("  posted:", clean(job["review_url"])) if job["review_url"] else print(f"  Not posted. To post it: ./agentctl post {job['id']}")
     if job["status"] == "no_changes" and job["summary"]:
         print("\n" + "\n".join(clean(l) for l in job["summary"].split("\n")))
     if job["pr_url"]:
         print("  pull request:", clean(job["pr_url"]))
     elif job["pr_error"]:
         print("  NO PULL REQUEST:", clean(job["pr_error"]), f"\n  To try again: ./agentctl pr {job['id']}")
+    if job["kind"] == "review" and job["pr_error"]:
+        print("  the review was not posted:", clean(job["pr_error"]))
 
 
 def save_github_token(path):
@@ -83,6 +91,10 @@ def watch(job_id):
                 print("the tests failed; trying to repair it as job", job_id)
                 continue
             show(job)
+            if job["reviewed_by"]:
+                job_id, shown, last = job["reviewed_by"], 0, None
+                print("a fresh agent is reviewing it, as job", job_id)
+                continue
             return 0 if job["status"] == "succeeded" else 1
 
 
@@ -94,10 +106,15 @@ a.add_argument("words", nargs="+", metavar="[repo] task", help="without a repo, 
 a.add_argument("--timeout", type=int, help="seconds"); a.add_argument("--key", help="idempotency key")
 a.add_argument("--follow", metavar="ID", help="continue a finished job, with its conversation and pull request")
 a.add_argument("--watch", action="store_true", help="follow it until it finishes")
+a = s.add_parser("review", help="review a pull request")
+a.add_argument("target", metavar="ID or LINK"); a.add_argument("--watch", action="store_true", help="wait for the result")
+a = s.add_parser("fix", help="have findings of a review fixed")
+a.add_argument("id"); a.add_argument("findings", nargs="+", help="numbers, high, medium, low or all")
+a.add_argument("--watch", action="store_true", help="follow it until it finishes")
 s.add_parser("list", help="recent jobs")
 for name, text in [("status", "one job"), ("watch", "follow a job"), ("diff", "the changes it made"),
                    ("log", "errors and test output"), ("sites", "websites it used or tried"),
-                    ("cancel", "stop a job"), ("pr", "open a missing pull request")]:
+                    ("cancel", "stop a job"), ("pr", "open a missing pull request"), ("post", "put a review on GitHub")]:
     s.add_parser(name, help=text).add_argument("id")
 s.add_parser("stats", help="success rate, time and tokens"); s.add_parser("repos", help="allowed repos")
 s.add_parser("github-token", help="save the GitHub token used for pull requests")
@@ -135,7 +152,12 @@ elif args.cmd in ("diff", "log"):
     print("\n".join(clean(l) for l in call(f"/jobs/{args.id}/{args.cmd}").split("\n")))
 elif args.cmd == "sites":
     print(json.dumps(call(f"/jobs/{args.id}/sites"), indent=2))
-elif args.cmd in ("cancel", "pr"):
+elif args.cmd in ("review", "fix"):
+    job = (call("/reviews", {"target": args.target}) if args.cmd == "review" else
+           call(f"/jobs/{args.id}/fix", {"findings": " ".join(args.findings)}))
+    print("job", job["id"], job["status"], "in", job["repo"])
+    sys.exit(watch(job["id"]) if args.watch else 0)
+elif args.cmd in ("cancel", "pr", "post"):
     show(call(f"/jobs/{args.id}/{args.cmd}", method="POST"))
 else:
     print(json.dumps(call("/" + args.cmd), indent=2))
