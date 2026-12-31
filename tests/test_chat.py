@@ -33,9 +33,9 @@ def request(s, path, body=None, key=None, port=None):
     return urllib.request.urlopen(r, timeout=60)
 
 
-def say(s, text, history=(), model="coding-agent"):
+def say(s, text, history=()):
     """Sends a message and returns the whole streamed answer."""
-    body = {"model": model, "stream": True, "messages": [*history, {"role": "user", "content": text}]}
+    body = {"model": "coding-agent", "stream": True, "messages": [*history, {"role": "user", "content": text}]}
     raw = request(s, "/v1/chat/completions", body).read().decode()
     events = [line[6:] for line in raw.split("\n") if line.startswith("data: ")]
     assert events[-1] == "[DONE]"
@@ -44,7 +44,7 @@ def say(s, text, history=(), model="coding-agent"):
 
 def test_a_chat_runs_one_job(server):
     models = json.load(request(server, "/v1/models"))
-    assert [m["id"] for m in models["data"]] == ["coding-agent", "research-agent"]
+    assert [m["id"] for m in models["data"]] == ["coding-agent"]
     task = "mention: please do this now"
     answer = say(server, task)
     job = server.call("/jobs")[0]

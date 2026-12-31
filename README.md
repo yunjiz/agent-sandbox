@@ -101,18 +101,14 @@ Closing the chat, or pressing stop, does not stop the job; send `cancel` for tha
 **Anyone who can use this model in Open WebUI can start jobs and open pull requests.** Keep the model
 private to people you trust. If Open WebUI is on the internet, put a second login in front of it.
 
-### Research
-Choose the `research-agent` model in the same connection and ask a question, or use the command line:
-```bash
-./agentctl research --watch "Compare gVisor and Firecracker on ARM64"
-```
-The agent searches the web, opens pages and answers with its sources. Reply in the same chat to ask more.
-It can reach any public website, so it never gets a repo: a web page could trick it into leaking one.
-Everything in that chat could leak the same way, so do not paste secrets into it.
+### Questions and web research
+Ask `coding-agent` a question instead of describing a change, and it replies with a formatted answer and opens no
+pull request. If the repo has `internet = "full"`, it can also search the web and open pages first. For example:
 
-Searches go to [Exa](https://exa.ai), an outside company, without an account or key; it may limit heavy use.
-The answer ends with the websites the agent really opened. If a source is not among them, the agent only
-saw it in search results. `research = false` under `[sandbox]` turns research off.
+> Compare gVisor and Firecracker on ARM64, with sources.
+
+Under the answer you see which websites it really opened. A source that is not listed there was only seen in search
+results. Searches go to [Exa](https://exa.ai), an outside company, without an account or key; it may limit heavy use.
 
 ### Internet access
 Set `internet` for a repo in `config.toml`. `agentctl sites ID` lists the sites a job used or tried.
@@ -123,7 +119,8 @@ Set `internet` for a repo in `config.toml`. `agentctl sites ID` lists the sites 
 | `"allowlist"` | Also the sites in `allowed_sites`, e.g. `["github.com", "*.github.com"]` | Specific downloads or docs |
 | `"full"` | Web search and any public website | Code that is already public |
 
-A site that accepts uploads, such as GitHub, can be used to leak code even from an allowlist.
+A site that accepts uploads, such as GitHub, can be used to leak code even from an allowlist. A web page can also
+contain text that tricks the agent into doing that, so do not paste secrets into a chat that can reach the web.
 The check never gets this access, so tests that need a live website will fail there.
 
 ## Code, in reading order
@@ -145,7 +142,7 @@ The check never gets this access, so tests that need a live website will fail th
 |---|---|
 | `succeeded` | The original tests pass on the agent's changes |
 | `tests_failed` | It made changes, but the tests fail |
-| `no_changes` | It finished without changing anything |
+| `no_changes` | It finished without changing anything, for example because it answered a question |
 | `failed` | Crash, out of memory, too much output, or a lost sandbox |
 | `timed_out` / `stuck` | Used all its time / showed no activity |
 | `cancelled` | You stopped it |

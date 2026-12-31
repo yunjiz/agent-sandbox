@@ -37,12 +37,12 @@ def show(job):
         print(f"  automatic repair {job['repair']} of {job['parent_id']}")
     if job["start_note"]:
         print("  note:", clean(job["start_note"]))
-    if job["kind"] == "research" and job["summary"]:
-        print("\n" + "\n".join(clean(l) for l in job["summary"].split("\n")))
     for w in job["warnings"]:
         print("  WARNING:", clean(w))
     if job["detail"]:
         print("  detail:", clean(job["detail"]))
+    if job["status"] == "no_changes" and job["summary"]:
+        print("\n" + "\n".join(clean(l) for l in job["summary"].split("\n")))
     if job["pr_url"]:
         print("  pull request:", clean(job["pr_url"]))
     elif job["pr_error"]:
@@ -94,10 +94,6 @@ a.add_argument("words", nargs="+", metavar="[repo] task", help="without a repo, 
 a.add_argument("--timeout", type=int, help="seconds"); a.add_argument("--key", help="idempotency key")
 a.add_argument("--follow", metavar="ID", help="continue a finished job, with its conversation and pull request")
 a.add_argument("--watch", action="store_true", help="follow it until it finishes")
-a = s.add_parser("research", help="answer a question from the web, without access to any code")
-a.add_argument("words", nargs=1, metavar="question"); a.add_argument("--timeout", type=int, help="seconds")
-a.add_argument("--key", help="idempotency key"); a.add_argument("--follow", metavar="ID", help="continue a finished research job")
-a.add_argument("--watch", action="store_true", help="wait for the answer")
 s.add_parser("list", help="recent jobs")
 for name, text in [("status", "one job"), ("watch", "follow a job"), ("diff", "the changes it made"),
                    ("log", "errors and test output"), ("sites", "websites it used or tried"),
@@ -119,12 +115,12 @@ try:
 except FileNotFoundError:
     sys.exit("no API token yet: start the dispatcher first")
 
-if args.cmd in ("submit", "research"):
+if args.cmd == "submit":
     if len(args.words) > 2:
         sys.exit("put the task in quotes: ./agentctl submit [repo] \"task\"")
     *repo, task = args.words
     job = call("/jobs", {"repo": repo[0] if repo else None, "task": task, "timeout_s": args.timeout, "idempotency_key": args.key,
-                        "parent_id": args.follow, "kind": "research" if args.cmd == "research" else None})
+                        "parent_id": args.follow})
     print("job", job["id"], job["status"], "in", job["repo"])
     sys.exit(watch(job["id"]) if args.watch else 0)
 elif args.cmd == "watch":

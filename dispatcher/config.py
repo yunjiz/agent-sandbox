@@ -41,8 +41,6 @@ class Repo:
                 raise ValueError(f"'{site}' is not a site name like github.com or *.github.com")
 
 
-# Research jobs get websites but no code, so there is none that a web page could trick them into leaking.
-RESEARCH = Repo(test_command="true", path=Path("/nonexistent"), internet="full")
 SEARCH_SITE = "mcp.exa.ai"  # used by OpenCode's websearch, see image/opencode.jsonc
 
 
@@ -70,7 +68,6 @@ class Config:
     package_proxy: str = "agent-package-proxy"
     internet_proxy: str = "agent-internet-proxy"
     internet_dir: Path = Path("data/internet")
-    research: bool = True
     github_api: str = "https://api.github.com"
     github_web: str = "https://github.com"
     model_url: str = "http://127.0.0.1:8000/v1/models"

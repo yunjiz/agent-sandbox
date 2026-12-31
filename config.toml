@@ -32,7 +32,6 @@ proxy = "agent-llm-proxy"               # both proxies must be running before jo
 package_proxy = "agent-package-proxy"
 internet_proxy = "agent-internet-proxy" # only needed by repos with more internet access
 model_url = "http://127.0.0.1:8000/v1/models"
-research = true             # allow research jobs: any public website, but no code
 
 # Your own repos can go in config.local.toml instead, which git ignores. It can also change
 # [chat] and set
