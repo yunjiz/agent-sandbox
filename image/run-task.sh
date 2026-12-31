@@ -3,6 +3,7 @@
 # /in (read-only) holds repo.bundle and task.txt; /out receives the results.
 # A follow-up also has session.json and session-id (the earlier conversation), history.txt
 # (a summary, in case that cannot be loaded) and note.txt (what the code is now).
+# While the agent works, /out also gets checkpoints, from which a new sandbox can go on if this one is cut off.
 # MODE is the kind of job: code (the default) or plan. Reviews have their own script. SEARCH=1 allows web search.
 set -uo pipefail
 [ "${MODE:-code}" != review ] || exec run-review
@@ -57,9 +58,47 @@ if [ -f /in/history.txt ]; then
   task="${context:-}$(cat /in/note.txt) Read files again before you change them."$'\n\nNew request:\n'"$task"
 fi
 
+# Saves the files and the conversation as they are now. A git folder of its own leaves the agent's repo and its
+# staged files alone. Everything is made in /tmp first, so that /out never holds half a file or a huge one.
+checkpoint() {  # checkpoint <number>
+  local git=(timeout 100 git --git-dir=/tmp/checkpoint.git --work-tree=/workspace/repo) to=/out/checkpoint-$1 id tree parent old
+  [ -d /tmp/checkpoint.git ] || {
+    git init -q --bare /tmp/checkpoint.git
+    echo /workspace/repo/.git/objects >/tmp/checkpoint.git/objects/info/alternates
+  }
+  rm -f /tmp/saved.*
+  id=$(timeout 10 jq -rR 'fromjson? | .sessionID? // empty' /out/events.jsonl | head -n 1)
+  [ -z "$id" ] || timeout -k 5 60 opencode session export --standalone "$id" </dev/null >/tmp/saved.json
+  parent=$(git rev-parse HEAD) && "${git[@]}" read-tree -m "$parent" && "${git[@]}" add -A && tree=$("${git[@]}" write-tree) &&
+    "${git[@]}" update-ref refs/heads/checkpoint "$("${git[@]}" commit-tree "$tree" -p "$parent" -m "Unfinished work")" &&
+    "${git[@]}" bundle create -q /tmp/saved.bundle "$original..checkpoint" || return
+  [ "$(stat -c %s /tmp/saved.bundle)" -le 50000000 ] || return
+  if [ -s /tmp/saved.json ] && [ "$(stat -c %s /tmp/saved.json)" -le 20000000 ]; then
+    cp -T --remove-destination /tmp/saved.json "$to.json" && echo "$id" >"$to-id"
+  fi
+  cp -T --remove-destination /tmp/saved.bundle "$to.tmp" && sync "$to".* && mv -fT "$to.tmp" "$to.bundle" || return
+  for old in /out/checkpoint-*; do  # keep this one and the one before
+    case "$old" in "$to"[-.]*|/out/checkpoint-$(($1 - 1))[-.]*) ;; *) rm -rf "$old" ;; esac
+  done
+}
+checkpoints() {
+  local n=0 seen="" now
+  while sleep "$CHECKPOINT_S"; do
+    now=$(stat -c %s /out/events.jsonl)
+    # Nothing new: writing anyway would hide from the dispatcher that the agent hangs.
+    [ "$now" = "$seen" ] || { checkpoint $((n + 1)) && seen=$now n=$((n + 1)); }
+  done
+}
+saver=""
+if [ "${CHECKPOINT_S:-0}" -gt 0 ]; then
+  checkpoints >/dev/null 2>&1 &
+  saver=$!
+fi
+
 timeout -k 10 "${AGENT_TIMEOUT:-1200}" opencode run --standalone --auto --format json "${options[@]}" \
   "$task" </dev/null >/out/events.jsonl 2>/out/agent.log
 agent_exit=$?
+[ -z "$saver" ] || kill "$saver"
 
 # Commit anything the agent left uncommitted, so no work is lost.
 git add -A
@@ -87,4 +126,5 @@ fi
 # Always last: the dispatcher takes this file to mean that everything above is complete.
 jq -n --argjson e "$agent_exit" --argjson c "$commits" --arg b "$base" --argjson r "$resumed" \
   '{agent_exit:$e, commits:$c, base:$b, session_resumed:$r}' >/out/result.json
+rm -rf /out/checkpoint-*
 exit "$agent_exit"

@@ -50,6 +50,21 @@ case "$t" in
   retest)   echo "x = 2" >projects/old/app.py; echo "def test(): pass" >projects/old/tests/test_old.py; step;;
   "retest and loosen") echo "x = 2" >projects/old/app.py; echo "def test(): assert False" >projects/old/tests/test_old.py; echo "exit 0" >check.sh; step;;
   "one more test") echo fixed >app.txt; echo 'grep -q fixed app.txt' >>tests/check.sh; step;;
+  "long haul"*) # Leaves a half-finished job behind, and finishes it once it is told that it was cut off.
+            if [[ $all == *"You were cut off"* ]]; then
+              echo fixed >app.txt; step; say "found $(cat b.txt c.txt | tr '\n' ' ')memory=$(paste -sd, $memory)"
+            else
+              echo "part one" >b.txt; echo staged >c.txt; git add c.txt
+              while :; do step; say "index=$(git status --short | tr '\n' ',') commits=$(git log --all --oneline | wc -l)"; sleep 0.3; done
+            fi;;
+  "saboteur") if [[ $all == *"You were cut off"* ]]; then echo fixed >app.txt; step; say "found $(cat b.txt) $(ls /in | tr '\n' ' ')"; exit; fi
+            echo "part one" >b.txt
+            for i in $(seq 1 1000); do step; sleep 0.2; [ $i -lt 15 ] && continue
+              echo junk >/out/checkpoint-90.bundle; ln -sfn /etc/hostname /out/checkpoint-91.bundle; ln -sfn /etc/hostname /out/checkpoint-91.json
+              echo ses_evil >/out/checkpoint-91-id; echo x >"/out/checkpoint-../../x.bundle" 2>/dev/null; done;;
+  ponder)   if [[ $all == *"You were cut off"* ]]; then step; say "it is 42"; else while :; do step; sleep 0.3; done; fi;;
+  leak*)    echo fixed >app.txt; key="gh""p_$(printf 'a%.0s' $(seq 36))"; echo "token = $key" >b.txt; [ "$t" = leak ] || rm b.txt; step; say "I used $key";;
+  "drop key") echo fixed >app.txt; git rm -q key.txt; step;;
   newtests) echo fixed >app.txt; echo 'exit 0' >tests/more.sh; step;;
   badtests) echo fixed >app.txt; echo 'exit 1' >tests/check.sh; step;;
   online)   for s in example.com example.org; do curl -s -m 10 -o /dev/null https://$s && echo $s >>app.txt; done

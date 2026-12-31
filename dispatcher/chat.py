@@ -211,23 +211,26 @@ class Chat:
 
     async def _status(self, job):
         """Follows a job, and any automatic repairs of it, until it ends."""
-        job_id, shown, last, quiet, noted, restarts = job["id"], 0, None, time.monotonic(), False, job["restarts"]
+        job_id, shown, last, quiet, noted, held = job["id"], 0, None, time.monotonic(), None, None
+        attempts = job["attempts"]
         yield (f"Job `{job_id}` reviewing [{job['pr_repo']}#{job['pr_number']}]({job['pr_url']})" if job["kind"] == "review" else
                f"Job `{job_id}` in **{job['repo']}**" + (f", continuing `{job['parent_id']}`" if job["parent_id"] else "")) + "\n\n"
         while True:
             job = self.store.get(job_id)
             new = ""
-            if job["restarts"] != restarts:
-                restarts, shown, last, noted = job["restarts"], 0, None, False
-            if job["start_note"] and not noted:
-                noted = True
+            if job["attempts"] != attempts:  # it began again, with a new list of steps
+                attempts, shown = job["attempts"], 0
+            if job["start_note"] and noted != (job["start_note"], job["restarts"]):
+                noted = (job["start_note"], job["restarts"])
                 new += f"- {fence_inline(job['start_note'])}\n"
             if job["status"] != last:
                 last = job["status"]
                 new += "- Posting the review\n" if (last, job["kind"]) == ("publishing", "review") else {"queued": "- Waiting to start\n", "running": "- Working\n", "verifying": "- Checking the result in a clean sandbox\n",
                         "publishing": f"- {'Updating the' if job['pr_branch'] else 'Opening a'} pull request\n"}.get(last, "")
-                if last == "queued" and self.engine.waiting_reason:
-                    new += f"- On hold: {fence_inline(self.engine.waiting_reason)}\n"
+                held = None
+            if last == "queued" and (reason := self.engine.waiting_reason) and reason.split(":")[0] != held:
+                held = reason.split(":")[0]  # without details such as the free memory, which change all the time
+                new += f"- On hold: {fence_inline(reason)}\n"
             if job["status"] != "queued":
                 raw = results.read_untrusted(self.engine.folder(job) / "out/events.jsonl", 20_000_000)
                 progress = results.parse_events(raw)["progress"]
@@ -237,7 +240,7 @@ class Chat:
                 if following := self.store.repaired_by(job):
                     yield new + (f"- The tests failed. Attempt {following['repair'] + 1} of {self.c.max_repairs + 1}, "
                                  f"as job `{following['id']}`\n")
-                    job_id, shown, last, noted = following["id"], 0, None, False
+                    job_id, shown, last, noted, attempts = following["id"], 0, None, None, following["attempts"]
                     continue
                 yield new + "\n" + self._result(job)
                 if job["kind"] == "code" and job["pr_url"] and (following := self.reviews.running(job)):

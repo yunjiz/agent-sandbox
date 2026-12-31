@@ -1,7 +1,15 @@
 #!/bin/bash
-# Builds the image, the isolated networks and the three proxies. Safe to re-run.
+# Builds the image, the isolated networks and the three proxies. Safe to re-run while no job is running:
+# replacing the proxies cuts running agents off from the model. --force does it anyway.
 set -euo pipefail
 cd "$(dirname "$0")"
+busy=$(docker ps --format '{{.Names}}' --filter name='^agent-job-')
+if [ -n "$busy" ] && [ "${1:-}" != --force ]; then
+  echo "These jobs are running, and would lose their connection to the model:" >&2
+  echo "$busy" >&2
+  echo "Use ./update.sh, which waits for them, or ./setup.sh --force." >&2
+  exit 1
+fi
 cp "${OPENCODE_BIN:-$HOME/.opencode/bin/opencode}" image/opencode
 [ "$(id -u)" -ge 1000 ] || { echo "run this as an ordinary user, not as root" >&2; exit 1; }
 docker build -t agent-sandbox:latest --build-arg AGENT_UID="$(id -u)" image

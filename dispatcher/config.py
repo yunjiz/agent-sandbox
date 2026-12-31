@@ -59,6 +59,7 @@ class Config:
     timeout_s: int = 1800
     stuck_s: int = 600
     setup_timeout_s: int = 600
+    checkpoint_s: int = 120      # how often a sandbox saves its work so far; 0 means never
     review_timeout_s: int = 600
     review_thinking: int = 4000  # tokens the reviewer may think before each step; 0 means no limit
     review_poll_s: int = 30      # how often to look for new commits during a review
@@ -89,6 +90,8 @@ class Config:
             raise ValueError(f"max_repairs must be a number from 0 to 10, not {self.max_repairs!r}")
         if type(self.max_running) is not int or self.max_running < 1:
             raise ValueError(f"max_running must be a number from 1, not {self.max_running!r}")
+        if type(self.checkpoint_s) is not int or self.checkpoint_s < 0:
+            raise ValueError(f"checkpoint_s must be a number from 0, not {self.checkpoint_s!r}")
         if type(self.review_timeout_s) is not int or self.review_timeout_s < 10:
             raise ValueError(f"review_timeout_s must be a number from 10, not {self.review_timeout_s!r}")
         if type(self.review_thinking) is not int or self.review_thinking < 0:

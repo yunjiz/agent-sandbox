@@ -79,7 +79,18 @@ def create_app(cfg):
     async def health():
         e = state["engine"]
         return {"ok": True, "running": len(e.tasks), "max_running": cfg.max_running,
-                "waiting_reason": e.waiting_reason}
+                "waiting_reason": e.waiting_reason, "paused": e.paused}
+
+    @app.post("/pause")
+    async def pause():
+        """No new jobs start until /resume. Running ones continue."""
+        state["engine"].pause(True)
+        return await health()
+
+    @app.post("/resume")
+    async def resume():
+        state["engine"].pause(False)
+        return await health()
 
     @app.get("/repos")
     async def repos():
