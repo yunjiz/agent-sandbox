@@ -1,8 +1,9 @@
 """Lets a chat app such as Open WebUI send jobs, by looking like an OpenAI-style model.
 
 The first message in a chat starts a job and the reply shows its progress. Later messages
-continue it, with the same conversation and pull request. Closing the chat does not stop the job. Everything the agent wrote is shown inside code, never as formatting:
-a chat app would otherwise load an image the agent links to, which could leak code.
+continue it, with the same conversation and pull request. Closing the chat does not stop the job.
+Nothing the agent wrote may load or run by itself, because an image it links to could leak code. So its text is
+shown inside code, except for answers to questions, see readable().
 """
 import asyncio
 import json
@@ -13,10 +14,9 @@ import uuid
 from . import results
 from .config import SEARCH_SITE
 from .github import clean, fence, fence_inline
-from .store import FINISHED
+from .store import FINISHED, NO_CHANGES
 
 MODEL = "coding-agent"
-RESEARCH_MODEL = "research-agent"
 JOB_ID = r"\d{8}-\d{6}-[0-9a-f]{6}"
 COMMAND = re.compile(rf"/?(help|list|status|diff|log|cancel|pr)(?:\s+`?({JOB_ID})`?)?[.!?]?", re.I)
 # Not worth starting a job for.
@@ -24,7 +24,7 @@ POLITE = re.compile(r"(ok(ay)?|thanks?|thank you|great|nice|cool|perfect|awesome
 KEEPALIVE_S = 15
 DIFF_LIMIT = 30_000
 
-HELP = """Describe a coding task and I'll start a job for it. For example:
+HELP = """Describe a coding task, or ask a question, and I'll start a job for it. For example:
 
 > Create a Python project called wordfreq that prints the most common words in a text file.
 
@@ -40,13 +40,6 @@ conversation, and an open pull request is updated. You can also send:
 - `list`: recent jobs
 """
 NOT_DONE = {False: "No pull request", True: "The pull request was not updated"}
-RESEARCH_HELP = """Ask a question and I'll search the web and read pages to answer it. For example:
-
-> Compare the three most popular Python web frameworks for a small API, with sources.
-
-Reply in the same chat to ask more; I remember the conversation. You can also send `status`, `log`, `cancel`, `list`,
-or `/new <question>`. I can't see your code or change anything: for that, choose the `coding-agent` model.
-"""
 ICONS = {"succeeded": "✅", "tests_failed": "❌", "no_changes": "➖", "cancelled": "🛑"}
 
 
@@ -81,9 +74,7 @@ def background_reply(text):
 
 
 class Chat:
-    def __init__(self, cfg, engine, model=MODEL):
-        self.kind = "research" if model == RESEARCH_MODEL else "code"
-        self.help = RESEARCH_HELP if self.kind == "research" else HELP
+    def __init__(self, cfg, engine):
         self.c, self.engine, self.store = cfg, engine, engine.store
 
     async def reply(self, messages):
@@ -95,7 +86,7 @@ class Chat:
         if m := COMMAND.fullmatch(text):
             name, job = m[1].lower(), self.store.get(m[2]) if m[2] else current
             if name == "help":
-                yield self.help
+                yield HELP
             elif name == "list":
                 yield self._list()
             elif not job:
@@ -105,13 +96,12 @@ class Chat:
                     yield piece
             return
 
-        research = self.kind == "research"
-        repo, task = "research" if research else self.c.default_repo, text
-        switched = current and current["kind"] != self.kind  # you chose the other model in this chat
-        fresh = not current or switched
+        repo, task = self.c.default_repo, text
+        # Jobs of the former research-agent model had no repo, so they cannot be continued.
+        fresh = not current or current["kind"] != "code"
         if m := re.match(r"/new\s+(.+)", text, re.S):
             fresh, task = True, m[1]
-        elif not research and (m := re.match(r"/repo\s+(\S+)\s+(.+)", text, re.S)):
+        elif m := re.match(r"/repo\s+(\S+)\s+(.+)", text, re.S):
             fresh, repo, task = True, m[1], m[2]
         parent = None if fresh else current["id"]
         if not fresh:
@@ -125,19 +115,18 @@ class Chat:
         elif not fresh and (busy := self.engine.working_on(current["thread_id"])):
             yield (f"I'm still working on job `{busy['id']}`, so nothing new was started. Send this again when it has "
                    "finished, or send `cancel` first. `status` shows its progress.")
-        elif not (fresh and not research) and (not task or POLITE.fullmatch(task)):
-            yield self.help if fresh else (
-                "Nothing was started. Reply with what you would like next, or `/new <task>` for something unrelated.")
-        elif not research and repo not in self.c.repos:
+        elif not fresh and (not task or POLITE.fullmatch(task)):
+            yield "Nothing was started. Reply with a change you would like, or `/new <task>` for something unrelated."
+        elif repo not in self.c.repos:
             yield f"There is no repo called {fence_inline(repo)}. Choose one of: {', '.join(f'`{r}`' for r in self.c.repos)}."
-        elif fresh and len(task.split()) < (2 if research else 4):
-            yield self.help
+        elif fresh and len(task.split()) < (2 if task.endswith("?") else 4):
+            yield HELP
         elif len(task) > 50_000:
             yield "That task is too long. Please keep it under 50,000 characters."
         else:
-            job = self.engine.submit(repo, task, self.c.timeout_s, None, parent, self.kind)[0]
-            if switched and not research:
-                self.store.update(job["id"], start_note="A coding job cannot see the research in this chat. Include the parts it needs")
+            job = self.engine.submit(repo, task, self.c.timeout_s, None, parent)[0]
+            if current and current["kind"] != "code":
+                self.store.update(job["id"], start_note="This is a new conversation, because research-agent no longer exists")
             async for piece in self._status(job):
                 yield piece
 
@@ -189,14 +178,22 @@ class Chat:
                 yield new
             await asyncio.sleep(1)
 
+    def _answer(self, job):
+        """The result of a question: the agent replied and changed no files."""
+        parts = ["💬 **Answer**, no files changed", readable(job["summary"])]
+        repo = self.c.repos.get(job["repo"])
+        if repo and repo.internet != "packages":
+            used = results.parse_sites(results.read_untrusted(self.engine.folder(job) / "sites.jsonl", 2_000_000))["allowed"]
+            opened = ", ".join(fence_inline(s) for s in list(used) if s != SEARCH_SITE)
+            parts.append("---\nWebsites the agent opened: " + (opened or (
+                "none, only search results" if SEARCH_SITE in used else "none")))
+        if job["pr_branch"]:
+            parts.append(f"Pull request {job['pr_number']} was not changed.")
+        return "\n\n".join(parts + [f"⚠️ {fence_inline(w)}" for w in job["warnings"]]) + "\n"
+
     def _result(self, job):
-        if job["kind"] == "research" and job["summary"]:
-            log = results.read_untrusted(self.engine.folder(job) / "sites.jsonl", 2_000_000)
-            sites = [s for s in results.parse_sites(log)["allowed"] if s != SEARCH_SITE]
-            done = "✅ **Answer**" if job["status"] == "succeeded" else (
-                f"⚠️ **{job['status'].replace('_', ' ').capitalize()}**, so this may be incomplete")
-            opened = ", ".join(fence_inline(s) for s in sites[:20]) or "none, so this is from search results or memory"
-            return f"{done}\n\n{readable(job['summary'])}\n\n---\nWebsites the agent opened: {opened}\n"
+        if job["status"] == "no_changes" and job["summary"] and job["detail"] == NO_CHANGES and not job["repair"]:
+            return self._answer(job)
         parts = [f"{ICONS.get(job['status'], '⚠️')} **{job['status'].replace('_', ' ').capitalize()}**"
                  + (f" after {job['repair'] + 1} attempts" if job["repair"] else "")]
         if job["repair"] and job["status"] == "no_changes":
@@ -242,7 +239,7 @@ class Chat:
     async def _pr(self, job):
         yield f"Job `{job['id']}`\n\n"
         if not job["pr_url"]:
-            if job["kind"] != "code" or job["status"] not in ("succeeded", "tests_failed"):
+            if job["status"] not in ("succeeded", "tests_failed"):
                 yield f"It is '{job['status']}', so there is nothing to publish."
                 return
             if busy := self.engine.working_on(job["thread_id"]):
@@ -254,9 +251,9 @@ class Chat:
                else f"{NOT_DONE[bool(job['pr_branch'])]}: {fence_inline(job['pr_error'] or 'unknown error')}")
 
 
-async def as_stream(pieces, model=MODEL):
+async def as_stream(pieces):
     """The OpenAI streaming format."""
-    head = {"id": "chatcmpl-" + uuid.uuid4().hex, "object": "chat.completion.chunk", "created": int(time.time()), "model": model}
+    head = {"id": "chatcmpl-" + uuid.uuid4().hex, "object": "chat.completion.chunk", "created": int(time.time()), "model": MODEL}
 
     def event(delta, end=None):
         return f"data: {json.dumps({**head, 'choices': [{'index': 0, 'delta': delta, 'finish_reason': end}]})}\n\n"

@@ -10,7 +10,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY opencode /usr/local/bin/opencode
 COPY opencode.jsonc /home/node/.config/opencode/opencode.jsonc
 COPY instructions.md /usr/local/share/agent-instructions.md
-COPY research.md /usr/local/share/agent-research.md
+COPY web.md /usr/local/share/agent-web.md
 COPY run-task.sh /usr/local/bin/run-task
 RUN chmod 755 /usr/local/bin/opencode /usr/local/bin/run-task \
  && mkdir -p /workspace && chown -R node:node /workspace /home/node

@@ -12,6 +12,7 @@ import uuid
 from contextlib import contextmanager
 
 ACTIVE = ("running", "verifying", "publishing")
+NO_CHANGES = "the agent finished without changing anything"
 FINISHED = ("succeeded", "tests_failed", "no_changes", "failed", "timed_out", "stuck", "cancelled")
 
 SCHEMA = """
@@ -47,7 +48,7 @@ ADDED = {
     "repair": "INTEGER NOT NULL DEFAULT 0",  # 0: you asked for it. 1, 2...: automatic repair of its parent
     "start_note": "TEXT",                    # for you: why a follow-up did not build on the earlier work
 }
-KINDS = ("code", "plan", "review", "research")
+KINDS = ("code", "plan", "review")
 
 
 class Conflict(Exception):
@@ -174,15 +175,20 @@ class Store:
             return job
 
         def summarise(group):
-            # Cancelled jobs say nothing about the agent, so they are left out of the rate.
-            judged = [j for j in group if j["status"] in FINISHED and j["status"] != "cancelled"]
+            # Left out of the rates: cancelled jobs, and answers, which change nothing. So a coding job where
+            # the agent gave up without changing anything is not counted either; by_status shows how many.
+            def counts_in(job):
+                return job["status"] in FINISHED and job["status"] != "cancelled" and (
+                    job["status"] != "no_changes" or job["repair"])
+
+            judged = [j for j in group if counts_in(j)]
             won = [j for j in judged if j["status"] == "succeeded"]
             seconds = [j["agent_seconds"] for j in judged if j["agent_seconds"] is not None]
             counts = {}
             for j in group:
                 counts[j["status"]] = counts.get(j["status"], 0) + 1
             ends = [last(j) for j in group if not j["repair"]]
-            ends = [j for j in ends if j["status"] in FINISHED and j["status"] != "cancelled"]
+            ends = [j for j in ends if counts_in(j)]
             good = [j for j in ends if j["status"] == "succeeded"]
             return {
                 "requests": sum(not j["repair"] for j in group),

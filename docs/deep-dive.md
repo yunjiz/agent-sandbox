@@ -81,7 +81,7 @@ The dispatcher is a normal process on the host, not a container. It has to start
 |---|---|
 | `succeeded` | The original tests pass on the agent's version, and so do its own tests where those are required. |
 | `tests_failed` | It made changes, but the tests fail. |
-| `no_changes` | It finished without changing anything. |
+| `no_changes` | It finished without changing anything, for example because it answered a question. Not counted in the success rate. |
 | `failed` | Crash, out of memory, too much output, failed package setup, or a sandbox lost twice. |
 | `timed_out` | It used all its time (30 minutes by default). |
 | `stuck` | No new output for 10 minutes. |
@@ -118,8 +118,7 @@ Sandboxes sit on internal Docker networks with no route to the internet or the h
 |---|---|---|---|---|
 | Agent sandbox, `packages` (default) | Yes | Download only | No | No |
 | Agent sandbox, `allowlist` | Yes | Download only | Listed sites | No |
-| Agent sandbox, `full` | Yes | Download only | Any public site | No |
-| Research sandbox (contains no code) | Yes | Download only | Any public site | No |
+| Agent sandbox, `full` | Yes | Download only | Web search and any public site | No |
 | Check sandbox, repo needs packages | No | Download only | No | No |
 | Check sandbox, other repos | No | No | No | No |
 
@@ -207,20 +206,17 @@ Open WebUI can talk to any service that looks like an OpenAI-style model, so the
 - **One chat, one conversation.** The first message starts a job, and the reply streams progress. Later messages continue it, one at a time. A plain "thanks" starts nothing.
 - **Hidden requests are harmless.** Chat apps quietly ask the selected model for titles and tags. Only streaming requests can start a job, and those requests do not stream.
 - **Agent text appears as code.** A chat page would otherwise load an image the agent links to, and the link itself could carry code out.
+- **Answers are formatted, but disarmed.** When the agent only answers a question, long text shown as code would be hard to read. So formatting is kept, while images, HTML and special code blocks are disabled, and links show their full address.
 - **Its own key and address.** The chat address is reachable from containers on the machine but not from the network, and its key works only for chatting.
 
 Closing the chat does not stop a job. The commands are `status`, `diff`, `log`, `cancel`, `pr`, `list`, `/new <task>` and `/repo <name> <task>`.
 
-### Research
+### Questions and web research
 
-`research-agent` is a second model in the same connection. It answers questions from the web instead of changing code.
+The same agent also answers questions. If the repo has `internet = "full"`, it can search and open pages first, and use what it finds to change code. Searches go through Exa, an outside company, without a key, so it sees the search words.
 
-- **Websites or code, never both.** A web page can contain text that tricks an agent. A coding agent has your code but, by default, no websites. A research agent has every public website but starts in an empty folder. It cannot be given a repo or continue a coding job, so there is no code to leak. The conversation itself could still leak.
-- **Same sandbox, shorter path.** Limits, recovery and follow-ups work as for coding jobs. The answer is the result, so there is no test, commit or pull request.
-- **Formatted, but disarmed.** Showing a long answer as code would be hard to read. So formatting is kept, while images, HTML and special code blocks are disabled, and links show their full address.
-- **Honest about sources.** The list of websites under each answer comes from the internet proxy, not from the agent. In its first real test Qwen4 called facts "confirmed" after reading only search results; the list made that visible, and clearer instructions fixed it in the next two tests.
-
-Searches go through Exa, an outside company, without a key. Your questions, as the agent words them, are visible to it.
+- **Honest about sources.** The list of websites under an answer comes from the internet proxy, not from the agent. In its first real test Qwen4 called facts "confirmed" after reading only search results. The list made that visible, and clearer instructions followed.
+- **Why not a separate research agent?** The first version had one that could reach the web but never saw code. That is safer for private code, because a web page can trick an agent into leaking what it knows. But it meant two models to choose between and work that could not move from research to code. With one agent, the `internet` setting of each repo makes that choice: `full` for public code, `packages` for private code.
 
 ## 10. Surviving failures
 
@@ -262,7 +258,8 @@ Planning began on December 29, 2026. The system was built on December 30 as a ba
 | PR 7 | Linked jobs and saved conversations, the groundwork for follow-ups | 88 |
 | PR 8 | Follow-ups in the same chat and pull request | 105 |
 | PR 9 | Automatic repairs | 125 |
-| Research | Web search and answers with sources | 150 |
+| PR 10 | Tests on GitHub | 125 |
+| PR 11 and the next | Web search, questions and formatted answers | 148 |
 
 ### Problems found along the way
 
@@ -273,11 +270,12 @@ Planning began on December 29, 2026. The system was built on December 30 as a ba
 | Good new tests were reported as tampering and never run | Tell adding apart from editing |
 | One nginx setting silently cancelled several others | Test security settings from the attacker's side |
 | OpenCode's own start-up request triggered "blocked site" warnings | False alarms teach people to ignore real ones |
+| Asked to review a pull request it could not reach, the agent scanned the sandbox network and looked for tokens for seven minutes. It found neither a way out nor a token | The walls must hold, because an agent that is stuck will test them. Also tell it when to stop |
 | The first real pull request was refused: the token was read-only | Keep finished work, explain the error and allow a retry |
 
 ## 13. Tests and results
 
-**150 automated tests** run in about two minutes. Most start a real dispatcher and real containers, but replace the AI with a scripted agent that behaves badly on demand: it lies, cheats on tests, hangs, floods the disk, forges results or crashes. That makes failures repeatable, which a real model would not. GitHub is replaced by a stand-in.
+**148 automated tests** run in about two minutes. Most start a real dispatcher and real containers, but replace the AI with a scripted agent that behaves badly on demand: it lies, cheats on tests, hangs, floods the disk, forges results or crashes. That makes failures repeatable, which a real model would not. GitHub is replaced by a stand-in.
 
 GitHub Actions runs all of them for every pull request, on GitHub's own machines and without any secrets.
 
@@ -290,7 +288,7 @@ GitHub Actions runs all of them for every pull request, on GitHub's own machines
 | test_chat.py | 6 | Replies that continue a job, hidden requests, separate keys |
 | test_repair.py | 20 | Repairs that work, give up, are cancelled or survive a restart |
 | test_threads.py | 13 | Older databases, linked jobs, continued conversations and work, unsafe session files |
-| test_research.py | 25 | Answers without code, separate kinds of jobs, hostile answers, restarts |
+| test_web.py | 23 | Web access, questions, hostile answers |
 | test_packages.py | 5 | Installs work, and 14 ways around the mirror do not |
 
 ### Real jobs with Qwen4
