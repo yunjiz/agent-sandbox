@@ -58,7 +58,14 @@ def test_new_project_needs_passing_tests(server, task, reason):
 def test_check_script_cannot_be_loosened(server):
     job, log = run(server, "loosen")
     assert job["status"] == "tests_failed" and "FAILED: old" in job["detail"], (job, log)
-    assert "edited existing tests" in job["warnings"][0]
+    assert "check.sh" in job["warnings"][0] and not job["tests_note"], "it decides how tests run, but is no test itself"
+
+
+@pytest.mark.parametrize("task,status", [("retest", "succeeded"), ("retest and loosen", "tests_failed")])
+def test_a_project_test_may_change_but_not_with_a_looser_check_script(server, task, status):
+    job, log = run(server, task)
+    assert job["status"] == status and "projects/old/tests/test_old.py" in job["tests_note"], (job, log)
+    assert "FAILED: old" in log and len(job["warnings"]) == int(status == "tests_failed")
 
 
 @pytest.mark.parametrize("text", ['default_repo = "nope"', "[server]\nport = 1"])

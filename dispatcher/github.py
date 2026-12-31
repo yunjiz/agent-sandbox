@@ -53,11 +53,14 @@ def title(task):
 
 def describe(job, test_command, passed):
     parts = ["## Task", fence(clean(job["task"])[:10_000]), "## Checks"]
-    parts.append(f"- {'The original tests pass' if passed else '**The original tests FAIL**'} "
+    # If it passed although the old tests fail, that was with the agent's version of them.
+    result = ("The original tests pass" if passed and not job["old_tests_failed"] else
+              "**The original tests FAIL.** The tests as changed by the agent pass" if passed else "**The tests FAIL**")
+    parts.append(f"- {result} "
                  f"in a clean sandbox: `{test_command.replace('`', chr(39))}`")
     if job["repair"]:
         parts.append(f"- It took {job['repair'] + 1} attempts: after each failed check, the agent got the test output and tried again")
-    parts += [f"- ⚠️ {fence_inline(w)}" for w in job["warnings"]]
+    parts += [f"- ⚠️ {fence_inline(w)}" for w in [job["tests_note"], *job["warnings"]] if w]
     if job["summary"]:
         parts += ["## The agent's own summary", "Not verified.", fence(clean(job["summary"])[:4000])]
     parts.append(f"---\nOpened by agent-sandbox, job `{job['id']}`. Written by an AI agent: review before merging.")
@@ -197,6 +200,8 @@ class GitHub:
                     start = await self._git(copy, "merge-base", pull["base"]["sha"], ref)
                 patch = await self._git(copy, "-c", "core.quotePath=false", "diff", "-M", "--no-ext-diff", "--no-color", start, head)
                 files = await self._git(copy, "ls-tree", "-r", "--name-only", "-z", head)
+                # A deleted test may be the problem, so those files count as well.
+                files += "\0" + await self._git(copy, "diff", "--name-only", "--no-renames", "--diff-filter=D", "-z", start, head)
                 if keep:
                     work = work.with_name("pack.git")
                     await git(work, "init", "-q", "--bare")

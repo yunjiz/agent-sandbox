@@ -45,6 +45,20 @@ def test_it_gives_up_after_the_limit_but_each_request_gets_its_own(server):
     assert (stats["requests"], stats["request_success_rate"], stats["jobs"]) == (2, 0, 6)
 
 
+@two
+def test_a_breaking_change_needs_no_repair_if_its_tests_pass(server):
+    [job] = chain(server, server.submit("breaking"))
+    assert job["status"] == "succeeded", job
+    failed, repaired = chain(server, server.submit("heals by updating"))
+    assert (failed["status"], repaired["status"], repaired["old_tests_failed"]) == ("tests_failed", "succeeded", 1), repaired
+
+
+@two
+def test_the_agent_sees_both_results_if_neither_version_passes(server):
+    second = chain(server, server.submit("half breaking"))[1]
+    assert "With the original tests:" in second["summary"] and "With your version of the tests:" in second["summary"], second
+
+
 def test_repairs_can_be_turned_off(server):  # the other tests' servers have max_repairs = 0
     assert len(chain(server, server.submit("heals"))) == 1
 

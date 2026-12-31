@@ -37,6 +37,8 @@ def show(job):
         print(f"  automatic repair {job['repair']} of {job['parent_id']}")
     if job["start_note"]:
         print("  note:", clean(job["start_note"]))
+    if job["tests_note"]:
+        print("  tests:", clean(job["tests_note"]))
     for w in job["warnings"]:
         print("  WARNING:", clean(w))
     if job["detail"]:

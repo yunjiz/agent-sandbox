@@ -113,3 +113,17 @@ def parse_events(raw: bytes) -> dict:
         except (ValueError, TypeError, AttributeError):
             continue  # a half-written or malformed line
     return out
+
+
+def tests_note(edited, deleted, old_failed, passed):
+    """What to tell people and the reviewer when the agent changed existing tests. The names come from our own diff."""
+    said = {(True, True): "The original tests FAIL on this code. The agent changed them, and its versions pass. "
+                          "Check that the request called for that.",
+            (True, False): "The agent changed existing tests. The code passes neither the original tests nor the changed ones.",
+            (False, True): "The agent changed existing tests. The original ones pass.",
+            (False, False): "The agent changed existing tests."}[bool(old_failed), bool(passed)]
+    for word, names in (("Edited", edited), ("Deleted", deleted)):
+        if names:
+            more = f" and {len(names) - 10} more" if len(names) > 10 else ""
+            said += f" {word}: {', '.join(n[:200] for n in names[:10])}{more}."
+    return said

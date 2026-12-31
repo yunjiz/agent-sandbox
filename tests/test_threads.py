@@ -138,13 +138,13 @@ def test_follow_ups_build_on_earlier_work(server):
     assert (server.folder / "repo/app.txt").read_text() == "broken\n" and not (server.folder / "repo/b.txt").exists()
 
 
-def test_a_weakened_test_is_still_caught_later(server):
+def test_a_changed_test_is_mentioned_again_later(server):
     first = server.wait(server.submit("cheat"))
-    assert first["status"] == "tests_failed"
+    assert first["status"] == "succeeded" and first["old_tests_failed"]
     second = follow(server, first["id"], "more")
-    assert second["status"] == "tests_failed" and "edited existing tests" in second["warnings"][0], second
+    assert second["old_tests_failed"] and "original tests FAIL" in second["tests_note"], second
     third = follow(server, second["id"], "good")
-    assert third["status"] == "succeeded" and "edited existing tests" in third["warnings"][0], "the originals pass now"
+    assert not third["old_tests_failed"] and "original ones pass" in third["tests_note"], "they pass now"
     assert follow(server, third["id"], "undo")["status"] == "no_changes"
 
 

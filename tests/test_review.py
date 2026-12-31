@@ -91,6 +91,20 @@ def test_what_the_reviewer_gets(desk):
     assert "noted=0/0 tests=1" in told and "project=1" in told
 
 
+def test_the_reviewer_is_told_about_changed_tests(desk):
+    _, seen = made(desk, "breaking")
+    told = seen["findings"]["items"][0]["problem"]
+    assert "original tests FAIL" in told and "Edited: tests/check.sh." in told and "args: 1" in told
+
+
+def test_a_deleted_test_can_be_reported(desk):
+    push(desk, "main", "tests/gone.sh")
+    job, seen = made(desk, "delete")
+    assert "Deleted: tests/gone.sh." in job["tests_note"], job
+    [found] = seen["findings"]["items"]
+    assert (found["file"], found["inline"]) == ("tests/gone.sh", False) and "this test is gone" in desk.fake.reviews[0][1]["body"]
+
+
 def test_nothing_found_is_one_line(desk):
     _, seen = made(desk, "reviewed clean")
     assert seen["findings"]["items"] == []
