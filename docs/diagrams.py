@@ -1,4 +1,4 @@
-"""Draws the diagrams for deep-dive.md. Run: python3 docs/diagrams.py"""
+"""Draws the diagrams for deep-dive.md and features.md. Run: python3 docs/diagrams.py"""
 from html import escape as e
 C = {"plain": ("#ffffff", "#5b6776"), "core": ("#e3edfb", "#2b62b5"), "box": ("#fdf0dc", "#b36b00"),
      "check": ("#e2f4e8", "#22794a"), "proxy": ("#eee8fa", "#6b48b8"), "ext": ("#f0f2f5", "#7b8794"), "bad": ("#fbe6e4", "#b23b30")}
@@ -86,7 +86,40 @@ checking = svg(700, 232,
     text(8, 166, "Each numbered step is a new", 9.5, "start"), text(8, 179, "container with no model and no", 9.5, "start"), text(8, 192, "way to change the commits.", 9.5, "start"),
     label="How a result is checked in three clean containers")
 
+loop = svg(700, 262,
+    box(8, 92, 92, 54, "You ask", "chat or agentctl", k="ext"), box(134, 92, 104, 54, "Agent works", "new sandbox", k="box"), box(272, 92, 104, 54, "Check", "original tests", k="check"),
+    box(410, 92, 104, 54, "Pull request", "one commit", k="core"), box(548, 92, 140, 54, "Review", "find, then disprove", k="box"),
+    line((100, 119), (133, 119)), line((238, 119), (271, 119)), line((376, 119), (409, 119), label="pass", at=(392, 112), anchor="middle"), line((514, 119), (547, 119)),
+    line((324, 92), (324, 52), (205, 52), (205, 91), label="tests fail: repair, at most twice", at=(264, 45), anchor="middle"),
+    line((160, 92), (160, 28), (54, 28), (54, 91), label="only a question: answer", at=(107, 21), anchor="middle"),
+    box(548, 196, 140, 48, "You decide", "nothing is automatic here", k="ext"), line((618, 146), (618, 195)),
+    line((547, 210), (170, 210), (170, 147), label="fix 1 3, or any reply: same conversation, same pull request", at=(312, 203), anchor="middle"),
+    line((547, 232), (462, 232), (462, 147), label="merge", at=(505, 246), anchor="middle"),
+    label="The whole loop: a request, work, check, repairs, pull request, review, and your decision to fix or merge")
+
+follow = svg(700, 236,
+    text(20, 64, "main", 11, "start", 700, "#1d3f73"), text(20, 154, "pull request", 11, "start", 700, "#1d3f73"),
+    line((110, 60), (680, 60), color="#aab4bf"), line((190, 60), (240, 150), (610, 150), color="#aab4bf", head=False),
+    *(f'<circle cx="{x}" cy="{y}" r="9" fill="{f}" stroke="{c}" stroke-width="1.6"/>' for x, y, f, c in
+      [(190, 60, "#e2f4e8", "#22794a"), (290, 150, "#fdf0dc", "#b36b00"), (420, 150, "#f0f2f5", "#7b8794"), (580, 150, "#fdf0dc", "#b36b00")]),
+    text(190, 40, "original code", 10, weight=600), text(290, 178, "job 1", 10, weight=600), text(420, 178, "your own commit", 10, weight=600), text(580, 178, "job 2", 10, weight=600),
+    line((420, 212), (420, 186), label="the follow-up starts here", at=(420, 226), anchor="middle"),
+    line((580, 140), (580, 96), (200, 96), (196, 70), dash=True, label="the check compares job 2 with the original, not with job 1", at=(400, 89), anchor="middle"),
+    label="A follow-up starts from the newest commit in the pull request, but is checked against the original code")
+
+reviewing = svg(700, 250,
+    box(8, 88, 122, 92, "Dispatcher prepares", "the code", "the list of changes", "what you asked for", k="core", fs=11),
+    '<rect x="158" y="56" width="330" height="142" rx="8" fill="#fafbfc" stroke="#aab4bf" stroke-dasharray="6 4"/>', text(323, 74, "Review sandbox: no websites, no secrets", 10, weight=600),
+    box(172, 92, 138, 84, "1. Find", "read the change, run it", "with difficult input", k="box"), box(336, 92, 138, 84, "2. Disprove", "a new conversation", "tries every example", k="box"),
+    box(516, 88, 92, 92, "Dispatcher", "checks files,", "lines and text,", "keeps 10", k="core"),
+    line((130, 134), (171, 134)), line((310, 134), (335, 134)), line((474, 134), (515, 134)),
+    box(626, 62, 68, 46, "Chat", k="ext"), box(626, 160, 68, 46, "GitHub", k="ext"), line((608, 110), (617, 110), (617, 85), (625, 85)), line((608, 158), (617, 158), (617, 183), (625, 183)),
+    text(8, 28, "The coding agent's own summary", 9.5, "start"), text(8, 41, "is left out on purpose", 9.5, "start"), line((69, 47), (69, 87), dash=True, head=False),
+    text(405, 222, "Findings that do not survive are dropped and only counted.", 9.5),
+    label="A review: the dispatcher prepares the material, one pass finds problems, a second tries to disprove them, and the dispatcher checks what is left")
+
 if __name__ == "__main__":
     from pathlib import Path
-    for name, image in {"architecture": architecture, "workflow": workflow, "states": states, "checking": checking}.items():
+    for name, image in {"architecture": architecture, "workflow": workflow, "states": states, "checking": checking,
+                        "loop": loop, "follow-up": follow, "review": reviewing}.items():
         (Path(__file__).parent / "images" / f"{name}.svg").write_text(image + "\n")

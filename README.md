@@ -12,6 +12,7 @@ agentctl / Open WebUI -> dispatcher -> SQLite queue -> sandbox (OpenCode) -> mod
 ```
 
 For the architecture, workflow diagrams and design decisions, read the [deep dive](docs/deep-dive.md).
+For what was added since, such as follow-ups, repairs, web research and reviews, read [the new features](docs/features.md).
 
 ## Requirements
 Linux, Docker 28+, Python 3.12+, [OpenCode](https://opencode.ai), and a model called
