@@ -53,6 +53,7 @@ ADDED = {
     "post_review": "INTEGER NOT NULL DEFAULT 0",  # 1: post it when done. 0: only show it
     "review_url": "TEXT",                    # set once it is on GitHub
     "background": "INTEGER NOT NULL DEFAULT 0",  # 1: nobody asked for it, so it lets other jobs go first
+    "restarts": "INTEGER NOT NULL DEFAULT 0",    # times it began again because of new commits
     "start_note": "TEXT",                    # for you: why a follow-up did not build on the earlier work
 }
 KINDS = ("code", "plan", "review")

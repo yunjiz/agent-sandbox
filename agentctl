@@ -43,8 +43,10 @@ def show(job):
         print("  detail:", clean(job["detail"]))
     if job["findings"]:
         for f in job["findings"]["items"]:
-            print(f"\n  {f['n']}. {f['severity'].upper()}  {clean(f['file'])}:{f['line'] or '?'}\n     {clean(f['problem'])}"
+            print(f"\n  {f['n']}. {f['severity'].upper()}{'' if f.get('checked', True) else ' (not double-checked)'}  {clean(f['file'])}:{f['line'] or '?'}\n     {clean(f['problem'])}"
                   f"\n     Example: {clean(f['failure_example'])}")
+        if job["findings"].get("cut"):
+            print("\n  The reviewer ran out of time, so it may have missed something.")
         print(f"\n  {len(job['findings']['items'])} finding(s); {job['findings']['disproved']} more did not survive the second check")
         print("  posted:", clean(job["review_url"])) if job["review_url"] else print(f"  Not posted. To post it: ./agentctl post {job['id']}")
     if job["status"] == "no_changes" and job["summary"]:
@@ -77,6 +79,8 @@ def watch(job_id):
     while True:
         job = call(f"/jobs/{job_id}?wait_s=2")
         lines = call(f"/jobs/{job_id}/progress")["progress"]
+        if len(lines) < shown:  # a review that began again
+            shown = 0
         for line in lines[shown:]:
             print("  " + clean(line))
         shown = len(lines)
