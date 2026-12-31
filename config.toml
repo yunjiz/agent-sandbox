@@ -11,7 +11,7 @@ host = "172.17.0.1"
 port = 8091
 
 [limits]
-max_running = 2             # jobs at the same time
+max_running = 6             # jobs at the same time
 memory = "4g"               # per sandbox
 cpus = 4
 timeout_s = 1800            # default agent time; a job may ask for less
