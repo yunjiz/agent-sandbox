@@ -32,6 +32,7 @@ proxy = "agent-llm-proxy"               # both proxies must be running before jo
 package_proxy = "agent-package-proxy"
 internet_proxy = "agent-internet-proxy" # only needed by repos with more internet access
 model_url = "http://127.0.0.1:8000/v1/models"
+research = true             # allow research jobs: any public website, but no code
 
 # Your own repos can go in config.local.toml instead, which git ignores. It can also change
 # [chat] and set
@@ -54,7 +55,7 @@ model_url = "http://127.0.0.1:8000/v1/models"
 # internet is optional and applies only while the agent works, never to the check:
 #   "packages"   npm and PyPI downloads only (the default)
 #   "allowlist"  also the sites in allowed_sites, e.g. ["github.com", "*.github.com"]
-#   "full"       any public website. A tricked agent could upload the repo's code,
+#   "full"       web search and any public website. A tricked agent could upload the repo's code,
 #                so use this only for code that is already public.
 [repos.durations]
 path = "examples/durations"

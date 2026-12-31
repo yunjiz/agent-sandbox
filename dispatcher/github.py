@@ -55,7 +55,7 @@ def describe(job, test_command, passed):
         parts.append(f"- It took {job['repair'] + 1} attempts: after each failed check, the agent got the test output and tried again")
     parts += [f"- ⚠️ {fence_inline(w)}" for w in job["warnings"]]
     if job["summary"]:
-        parts += ["## The agent's own summary", "Not verified.", fence(clean(job["summary"]))]
+        parts += ["## The agent's own summary", "Not verified.", fence(clean(job["summary"])[:4000])]
     parts.append(f"---\nOpened by agent-sandbox, job `{job['id']}`. Written by an AI agent: review before merging.")
     return "\n\n".join(parts)
 

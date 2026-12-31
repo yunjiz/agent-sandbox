@@ -7,6 +7,7 @@ import socket
 import sys
 import time
 from contextlib import asynccontextmanager
+from typing import Literal
 
 import uvicorn
 from fastapi import Body, Depends, FastAPI, Header, HTTPException, Query, Request, Response
@@ -24,6 +25,7 @@ class NewJob(BaseModel):
     timeout_s: int | None = Field(None, ge=10)
     idempotency_key: str | None = Field(None, min_length=1, max_length=200)
     parent_id: str | None = None
+    kind: Literal["code", "research"] | None = None  # a follow-up is always the same kind as its parent
 
 
 def load_token(path):
@@ -85,7 +87,16 @@ def create_app(cfg):
     async def submit(new: NewJob, response: Response):
         parent = find(new.parent_id) if new.parent_id else None
         repo = new.repo or (parent["repo"] if parent else cfg.default_repo)
-        if repo not in cfg.repos:
+        kind = new.kind or (parent["kind"] if parent else "code")
+        if parent and parent["kind"] != kind:
+            raise HTTPException(400, f"job {parent['id']} is a {parent['kind']} job, so its follow-ups must be too")
+        if kind == "research":
+            if not cfg.research:
+                raise HTTPException(400, "research is turned off in config.toml")
+            if new.repo not in (None, "research"):
+                raise HTTPException(400, "research jobs have no repo")
+            repo = "research"
+        elif repo not in cfg.repos:
             raise HTTPException(400, f"unknown repo '{repo}'; choose one of: {', '.join(cfg.repos) or '(none)'}")
         repeated = new.idempotency_key and state["engine"].store.by_key(new.idempotency_key)
         if parent and not repeated:
@@ -95,7 +106,7 @@ def create_app(cfg):
                 raise HTTPException(409, f"job {busy['id']} has not finished yet")
         timeout = min(new.timeout_s or cfg.timeout_s, cfg.timeout_s)
         try:
-            job, created = state["engine"].submit(repo, new.task, timeout, new.idempotency_key, new.parent_id)
+            job, created = state["engine"].submit(repo, new.task, timeout, new.idempotency_key, new.parent_id, kind)
         except Conflict as e:
             raise HTTPException(409, str(e))
         if not created:
@@ -126,8 +137,8 @@ def create_app(cfg):
         job = find(job_id)
         if job["pr_url"]:
             return job
-        if job["status"] not in ("succeeded", "tests_failed"):
-            raise HTTPException(409, f"a job that is '{job['status']}' has nothing to publish")
+        if job["kind"] != "code" or job["status"] not in ("succeeded", "tests_failed"):
+            raise HTTPException(409, f"a {job['kind']} job that is '{job['status']}' has nothing to publish")
         if busy := state["engine"].working_on(job["thread_id"]):
             raise HTTPException(409, f"job {busy['id']} is still working on this")
         await state["engine"].publish(job, passed=job["status"] == "succeeded")
@@ -136,15 +147,17 @@ def create_app(cfg):
     @app.get("/v1/models")
     async def models():
         return {"object": "list", "data": [
-            {"id": chat.MODEL, "object": "model", "created": 0, "owned_by": "agent-sandbox"}]}
+            {"id": m, "object": "model", "created": 0, "owned_by": "agent-sandbox"}
+            for m in (chat.MODEL, *([chat.RESEARCH_MODEL] if cfg.research else []))]}
 
     @app.post("/v1/chat/completions")
     async def completions(body: dict = Body()):
         messages = [m for m in body.get("messages") or [] if isinstance(m, dict)]
         if not body.get("stream"):
             return chat.as_message(chat.background_reply(chat.text_of(messages[-1]) if messages else ""))
-        pieces = chat.Chat(cfg, state["engine"]).reply(messages)
-        return StreamingResponse(chat.as_stream(pieces), media_type="text/event-stream")
+        model = chat.RESEARCH_MODEL if cfg.research and body.get("model") == chat.RESEARCH_MODEL else chat.MODEL
+        pieces = chat.Chat(cfg, state["engine"], model).reply(messages)
+        return StreamingResponse(chat.as_stream(pieces, model), media_type="text/event-stream")
 
     @app.get("/jobs/{job_id}/progress")
     async def progress(job_id: str):

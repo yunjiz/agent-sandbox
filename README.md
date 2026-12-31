@@ -100,6 +100,19 @@ Closing the chat, or pressing stop, does not stop the job; send `cancel` for tha
 **Anyone who can use this model in Open WebUI can start jobs and open pull requests.** Keep the model
 private to people you trust. If Open WebUI is on the internet, put a second login in front of it.
 
+### Research
+Choose the `research-agent` model in the same connection and ask a question, or use the command line:
+```bash
+./agentctl research --watch "Compare gVisor and Firecracker on ARM64"
+```
+The agent searches the web, opens pages and answers with its sources. Reply in the same chat to ask more.
+It can reach any public website, so it never gets a repo: a web page could trick it into leaking one.
+Everything in that chat could leak the same way, so do not paste secrets into it.
+
+Searches go to [Exa](https://exa.ai), an outside company, without an account or key; it may limit heavy use.
+The answer ends with the websites the agent really opened. If a source is not among them, the agent only
+saw it in search results. `research = false` under `[sandbox]` turns research off.
+
 ### Internet access
 Set `internet` for a repo in `config.toml`. `agentctl sites ID` lists the sites a job used or tried.
 
@@ -107,7 +120,7 @@ Set `internet` for a repo in `config.toml`. `agentctl sites ID` lists the sites 
 |---|---|---|
 | `"packages"` (default) | Downloads from npm and PyPI | Private code |
 | `"allowlist"` | Also the sites in `allowed_sites`, e.g. `["github.com", "*.github.com"]` | Specific downloads or docs |
-| `"full"` | Any public website | Code that is already public |
+| `"full"` | Web search and any public website | Code that is already public |
 
 A site that accepts uploads, such as GitHub, can be used to leak code even from an allowlist.
 The check never gets this access, so tests that need a live website will fail there.

@@ -47,7 +47,7 @@ ADDED = {
     "repair": "INTEGER NOT NULL DEFAULT 0",  # 0: you asked for it. 1, 2...: automatic repair of its parent
     "start_note": "TEXT",                    # for you: why a follow-up did not build on the earlier work
 }
-KINDS = ("code", "plan", "review")
+KINDS = ("code", "plan", "review", "research")
 
 
 class Conflict(Exception):
@@ -164,8 +164,8 @@ class Store:
         return [r["id"] for r in self.db.execute("SELECT id FROM jobs WHERE finished_at < ?", (cutoff,))]
 
     def stats(self):
-        """Counts jobs, and requests: a request succeeds if the last of its attempts does."""
-        jobs = [self._dict(r) for r in self.db.execute("SELECT * FROM jobs WHERE kind!='review'")]
+        """Counts coding jobs, and requests: a request succeeds if the last of its attempts does."""
+        jobs = [self._dict(r) for r in self.db.execute("SELECT * FROM jobs WHERE kind='code'")]
         repairs = {j["parent_id"]: j for j in jobs if j["repair"]}
 
         def last(job):
