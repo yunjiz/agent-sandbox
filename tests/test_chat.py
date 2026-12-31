@@ -63,6 +63,11 @@ def test_a_chat_runs_one_job(server):
     assert len(server.call("/jobs")) == 1
 
 
+def test_a_breaking_change_is_mentioned(server):
+    answer = say(server, "breaking change, please do it now")
+    assert "**Succeeded**" in answer and "⚠️ `The original tests FAIL" in answer and "Edited: tests/check.sh." in answer
+
+
 def test_replies_continue_the_job(server):
     task = "/new good"  # too short on its own, so use a longer one
     assert "Describe a coding task" in say(server, task)

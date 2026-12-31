@@ -23,10 +23,12 @@ case "$t" in
             case "$(grep -m1 '^heals\|^gives up' $memory)" in
               heals) echo fixed >app.txt;;
               "heals late") echo "$tries" >>b.txt; if [ "$tries" -ge 2 ]; then echo fixed >app.txt; fi;;
+              "heals by updating") echo 'grep -q new app.txt' >tests/check.sh;;
               "gives up") say "the tests are wrong";;
               "heals slowly") for i in 1 2 3 4 5 6; do step; sleep 1; done; echo fixed >app.txt;;
               *) echo "$tries" >>b.txt; say "$(tr '\n"\\' '   ' <<<"$t")";;
             esac;;
+  "heals by updating") echo new >app.txt; step;;
   heals*|"gives up") echo wrong >app.txt; step; say "all tests pass";;
   instructions) echo fixed >app.txt; say "$(tr '\n"\\' '   ' <~/.config/opencode/AGENTS.md)";;
   reviewed*) echo fixed >app.txt; printf 'one\ntwo\n' >b.txt; step; say "SECRET-SUMMARY";;
@@ -41,6 +43,13 @@ case "$t" in
   branch)   git checkout -q -b elsewhere; echo fixed >app.txt; git commit -qam x; step;;
   lie)      echo wrong >app.txt; step; say "all tests pass";;
   cheat)    echo 'exit 0' >tests/check.sh; echo 'x' >tests/extra; echo 'x' >conftest.py; step;;
+  breaking*) echo new >app.txt; echo 'grep -q new app.txt' >tests/check.sh; step; say "check.sh now expects new";;
+  "half breaking") echo new >app.txt; echo 'grep -q newer app.txt' >tests/check.sh; step;;
+  delete)   echo wrong >app.txt; git rm -qf tests/gone.sh; echo 'exit 0' >tests/check.sh; step;;
+  "sneaky settings") echo wrong >app.txt; echo 'exit 0' >tests/check.sh; echo x >tests/conftest.py; step;;
+  retest)   echo "x = 2" >projects/old/app.py; echo "def test(): pass" >projects/old/tests/test_old.py; step;;
+  "retest and loosen") echo "x = 2" >projects/old/app.py; echo "def test(): assert False" >projects/old/tests/test_old.py; echo "exit 0" >check.sh; step;;
+  "one more test") echo fixed >app.txt; echo 'grep -q fixed app.txt' >>tests/check.sh; step;;
   newtests) echo fixed >app.txt; echo 'exit 0' >tests/more.sh; step;;
   badtests) echo fixed >app.txt; echo 'exit 1' >tests/check.sh; step;;
   online)   for s in example.com example.org; do curl -s -m 10 -o /dev/null https://$s && echo $s >>app.txt; done

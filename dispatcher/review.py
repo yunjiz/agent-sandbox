@@ -306,7 +306,11 @@ class Reviews:
             job["pr_repo"], pull, folder / "in/repo.bundle", folder / "work.git", keep=bool(self._name(job["pr_repo"])))
         (folder / "in/changes.patch").write_text(patch)
         (folder / "files.txt").write_text(files)
-        if self.coder(job):  # what you asked for, but not what the coding agent said about its own work
+        coder = self.coder(job)
+        (folder / "in/tests.txt").unlink(missing_ok=True)
+        if coder and coder["tests_note"]:  # from our own check, not from the coding agent
+            (folder / "in/tests.txt").write_text(clean(coder["tests_note"]) + "\n")
+        if coder:  # what you asked for, but not what the coding agent said about its own work
             asked = [self.store.request(j)["task"] for j in self.store.thread(job["thread_id"])
                      if j["kind"] == "code" and j["pr_number"] == job["pr_number"] and j["created_at"] <= job["created_at"]]
             asked = [title(t) if t.startswith("Fix review finding") else t[:4000] for t in asked]

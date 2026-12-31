@@ -46,6 +46,8 @@ ADDED = {
     "base_commit": "TEXT",                   # the original code, which results are checked against
     "pr_branch": "TEXT",                     # set if this job adds to a pull request that was already open
     "repair": "INTEGER NOT NULL DEFAULT 0",  # 0: you asked for it. 1, 2...: automatic repair of its parent
+    "old_tests_failed": "INTEGER NOT NULL DEFAULT 0",  # 1: the repo's tests from before this change fail on it
+    "tests_note": "TEXT",                    # set if the agent changed existing tests: which, and what came of it
     # Only for reviews:
     "pr_repo": "TEXT",                       # owner/name on GitHub, which may be a repo that is not in the config
     "review_commit": "TEXT",

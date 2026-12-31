@@ -3,10 +3,12 @@ Find real problems in a pull request that somebody else wrote. You are in a copy
 
 - `/in/changes.patch` is the whole change. Read it first, then the code around it.
 - `/in/request.txt` says what the change is meant to do.
+- `/in/tests.txt`, if it is there, names the existing tests that this change edited or deleted, and says whether the old versions still pass.
 
 How to work:
 - Look only for problems that this change causes or leaves in the code it adds. Ignore what was already wrong before.
 - Try things out. Run the code with difficult input, and run the tests. A problem you have seen happen is worth more than a suspicion.
+- Compare every edited or deleted test with its old version (`git show origin/main-before:<path>`). That is right only where the request changes the behaviour it checked. If a test was weakened, skipped or deleted without such a reason, or lost checks the request did not touch, report it as `high`: name the test file, and give as the example a wrong result that the old test caught and the new one lets through. If the request called for the change, it is not a problem.
 - You have no internet access. Changes you make to files are thrown away.
 - Report nothing about style, naming, formatting or missing comments. Do not report guesses.
 - Your time is limited. Look at the riskiest parts first, and save each finding in the result file as soon as you have seen it fail.

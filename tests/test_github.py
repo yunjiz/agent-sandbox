@@ -164,6 +164,15 @@ def test_doubtful_work_is_a_draft_and_failures_wait_for_you(hub):
     assert hub.fake.pulls[1]["title"].startswith("[Check carefully]") and "FAIL" in hub.fake.pulls[1]["body"]
 
 
+def test_a_breaking_change_becomes_a_normal_pull_request_that_says_so(hub):
+    job = hub.server.wait(hub.server.submit("breaking"))
+    [pull] = hub.fake.pulls
+    assert job["pr_url"] and not pull["draft"]
+    assert "**The original tests FAIL.** The tests as changed by the agent pass" in pull["body"] and "Edited: tests/check.sh." in pull["body"]
+    assert follow(hub, job, "more")["pr_url"] and not pull["draft"], "the old tests do not block follow-ups either"
+    assert "original tests FAIL" in hub.fake.comments[-1][1]["body"]
+
+
 def test_workflow_changes_are_never_pushed(hub):
     job = hub.server.wait(hub.server.submit("workflow"))
     assert job["status"] == "succeeded" and ".github/" in job["pr_error"]

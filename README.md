@@ -49,8 +49,12 @@ github = "owner/name"          # instead of path
 test_command = "npm test"
 ```
 Each job starts from the newest code on GitHub. Work that passes the tests becomes a pull
-request; if anything looks doubtful, such as edited tests, it is opened as a draft. For work that
+request; if anything looks doubtful, such as a changed `conftest.py`, it is opened as a draft. For work that
 failed the tests, or after an error, `./agentctl pr ID` opens one. Nothing is merged for you.
+
+**Breaking changes.** If the original tests fail, but the agent changed existing tests and its versions pass, the pull request
+opens as usual. It and the chat say that the original tests fail, and name the tests that were edited or deleted. The reviewer
+is told as well and checks whether your request called for it. It can miss things, so look at those tests before you merge.
 
 A follow-up adds one commit and a comment to the open pull request, and keeps any commits you
 pushed to it. If its result is doubtful, the pull request becomes a draft until you mark it ready
@@ -167,7 +171,7 @@ The check never gets this access, so tests that need a live website will fail th
 ## How a job ends
 | Status | Meaning |
 |---|---|
-| `succeeded` | The original tests pass on the agent's changes |
+| `succeeded` | The original tests pass on the agent's changes, or the agent changed existing tests and its versions pass (you are told) |
 | `tests_failed` | It made changes, but the tests fail |
 | `no_changes` | It finished without changing anything, for example because it answered a question |
 | `failed` | Crash, out of memory, too much output, or a lost sandbox |
@@ -177,8 +181,8 @@ The check never gets this access, so tests that need a live website will fail th
 ## Design decisions
 - **The container is the safety boundary.** OpenCode approves its own actions, so the
   sandbox has no general internet by default, no host access, no secrets, and limits on memory, CPU and processes.
-- **The dispatcher decides success, not the agent.** Tests are restored to the originals and
-  run in a second container. Code under test could still fool its own tests, so review the diff.
+- **The dispatcher decides success, not the agent.** The original tests run in a second container,
+  and so do the agent's versions if it changed any. The names of changed tests come from the dispatcher's own diff. Code under test could still fool its own tests, so review the diff.
 - **Package mirrors, not an internet proxy.** Sandboxes can only download from npm and PyPI.
   Uploads, query strings and credentials are dropped, so a tricked agent has little way to
   leak code. npm also skips releases under 3 days old, as hijacked packages are often caught by then.
@@ -187,15 +191,18 @@ The check never gets this access, so tests that need a live website will fail th
   name really points to, so even `"full"` cannot reach your home network or this machine.
 - **Result files are hostile input.** The agent could replace one with a link to a private
   file, so links and pipes are refused and sizes are capped.
-- **Repairs change nothing about the check.** The agent may try again, but the dispatcher still decides, with
-  the original tests. Each retry and its place in the queue are saved together with the failed result, so a crash
+- **A failing original test does not block a breaking change.** Only a person or a reviewer can tell an intended change from
+  a weakened test, so the dispatcher reports it instead of guessing. A script that your `test_command` starts and that
+  `tests_path` names, such as `check.sh`, is not a test: the original is always used.
+- **Repairs change nothing about the check.** The agent may try again, but the dispatcher still decides, in the same
+  way. Each retry and its place in the queue are saved together with the failed result, so a crash
   neither loses nor repeats one.
 - **The reviewer is not trusted either.** Its findings must name a real file and survive a second look in a new conversation. Their
   text is disarmed before it is shown or posted, and reaches the coding agent only when you send `fix`, or as a note marked as
   unverified. The repo's own `AGENTS.md` is ignored in a review, because the pull request could have changed it.
 - **Follow-ups are checked against the original code**, not the previous turn. Otherwise an agent could
-  weaken a test in one turn and be judged by it in the next. This also means tests you edit yourself in an
-  open pull request are put back for the check; merge them to `main` first if a follow-up needs them.
+  weaken a test in one turn, and nobody would be told in the next. Tests you edit yourself in an open pull request
+  are therefore listed as changed too, until you merge them.
 - **Saved conversations are only read inside a sandbox.** The dispatcher just copies the file.
 - **The agent never sees the GitHub token.** The dispatcher pushes exactly the files that were tested,
   as one commit per job on a branch of its own. It never forces a push, never touches `main`, and refuses changes

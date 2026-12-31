@@ -2,7 +2,7 @@
 
 A self-hosted system that turns a sentence into a tested pull request, using a local language model and a new, sealed container for every job. For setup and daily use, see the [README](../README.md).
 
-**In short.** The agent works in a container with no secrets and almost no network. A separate container re-runs the original tests, because the agent's own word is not enough. The dispatcher, which holds the only GitHub token, then opens a pull request for a person to review. It all works end to end, from a chat message to a merged change. So far it has been tried only on small tasks, and hard or vague tasks have not been measured yet.
+**In short.** The agent works in a container with no secrets and almost no network. A separate container re-runs the original tests, because the agent's own word is not enough. If a request changes what they check, you are told. The dispatcher, which holds the only GitHub token, then opens a pull request for a person to review. It all works end to end, from a chat message to a merged change. So far it has been tried only on small tasks, and hard or vague tasks have not been measured yet.
 
 *Describes the project as of December 30, 2026. The diagrams are drawn by [`diagrams.py`](diagrams.py).*
 
@@ -51,7 +51,7 @@ It is built for one person on one machine, and only for coding. It is not a gene
 | agentctl | Command-line client for jobs, results and setup. | Python, no dependencies |
 | Dispatcher | The brain: queue, scheduling, watching, checking and publishing. | FastAPI, asyncio, SQLite |
 | Agent sandbox | Where OpenCode works on a copy of the repo. | Docker, Node 24, Python 3.11 |
-| Check sandbox | Where the original tests decide the result. | Same image, different network |
+| Check sandbox | Where the original tests run, and the agent's versions if it changed any. | Same image, different network |
 | Three proxies | The only ways out of a sandbox. Each allows one narrow thing. | nginx (two), Python (one) |
 | vLLM and Qwen4 | The language model, shared by all jobs. Never copied into a sandbox. | Qwen4-35B-A3B, NVFP4 |
 
@@ -79,7 +79,7 @@ The dispatcher is a normal process on the host, not a container. It has to start
 
 | Final state | Meaning |
 |---|---|
-| `succeeded` | The original tests pass on the agent's version, and so do its own tests where those are required. |
+| `succeeded` | The original tests pass on the agent's version, and so do its own tests where those are required. Or the originals fail, but the agent changed existing tests and its versions pass. |
 | `tests_failed` | It made changes, but the tests fail. |
 | `no_changes` | It finished without changing anything, for example because it answered a question. Not counted in the success rate. |
 | `failed` | Crash, out of memory, too much output, failed package setup, or a sandbox lost twice. |
@@ -149,8 +149,10 @@ Agents often report success, and sometimes they are wrong. The dispatcher theref
 
 *The three checks. The first runs none of the agent's code, so its list of changes can be trusted.*
 
-- **Edited tests do not help.** Test files are put back to the original before the deciding run. A scripted agent that rewrote its tests to always pass was correctly failed.
-- **Warnings.** Edited tests, changes to files such as `conftest.py` or `package.json` that affect how tests run, and refused websites are all flagged.
+- **The original tests run first.** Test files are put back to the original for this. The agent cannot influence the result by editing them.
+- **Breaking changes are allowed, and always reported.** If the originals fail and the agent changed existing tests, its versions run too. If those pass, the pull request opens, and it says that the original tests fail and which ones were edited or deleted. Up to December 2026 such a change counted as a failure, went through two useless repairs and opened nothing.
+- **The script that runs the tests is not a test.** If `test_command` starts a script that `tests_path` names, such as `check.sh`, the original is always used.
+- **Warnings.** Changes to files such as `conftest.py` or `package.json` that affect how tests run, and refused websites are all flagged.
 - **New projects.** They have no earlier tests to rely on, so the shared repo requires the agent to write tests, and they must pass.
 
 **What this does not prove.** Passing tests show only what the tests cover. In one trial, a word counter split "don't" into "don" and "t", and the agent's own tests missed it. In a new project the agent writes both sides, so review the tests as well as the code.
@@ -159,7 +161,7 @@ Agents often report success, and sometimes they are wrong. The dispatcher theref
 
 When the tests fail, the agent gets the end of their output and tries again in a new sandbox, with the same conversation and code. This happens at most twice per request (`max_repairs`).
 
-- **The check stays the same.** The original tests decide each time, so trying again cannot lower the bar.
+- **The check stays the same.** Each attempt is compared with the original code. If neither the original nor the changed tests pass, the agent sees both results.
 - **Only a passing result becomes a pull request.** It appears as one commit, named after your request.
 - **Some failures are not repaired:** tests that never finish, failed package setup, cancelled jobs, and an agent that changes nothing more.
 - **Two success rates.** `agentctl stats` counts each job, and also each request, which succeeds if its last attempt does.
@@ -189,7 +191,7 @@ A follow-up is a new job in a new sandbox, linked to the one before it. It gets 
 | Was merged or closed | The newest code on `main` | A new pull request |
 | Was not published, or is in a local repo | The earlier result, even if its tests failed | As for any job |
 
-**The check still uses the original code.** It compares the result with the point where the pull request left `main`, not with the previous turn. Otherwise an agent could weaken a test in one turn and be judged by it in the next.
+**The check still uses the original code.** It compares the result with the point where the pull request left `main`, not with the previous turn. Otherwise an agent could weaken a test in one turn, and nobody would be told in the next.
 
 **Your changes come first.** If you push to the pull request while the agent works, nothing is added and you are asked to send the request again. Your title, description and commits are never changed, except that a doubtful result makes the pull request a draft (or adds "[Check carefully]" to its title where drafts are not available).
 
@@ -197,7 +199,7 @@ A follow-up is a new job in a new sandbox, linked to the one before it. It gets 
 
 A passing test only proves what the test checks. So a second agent looks at each new pull request, as a separate job.
 
-1. **Prepare.** The dispatcher fetches the pull request and lists its changes. The reviewer gets the code, the changes and what you asked for, but not the coding agent's conversation or summary, which could talk it into agreeing.
+1. **Prepare.** The dispatcher fetches the pull request and lists its changes. The reviewer gets the code, the changes, what you asked for and which existing tests were changed, but not the coding agent's conversation or summary, which could talk it into agreeing.
 2. **Find.** It reads the change and tries difficult input. Each finding needs a file, a line and a concrete example of what goes wrong.
 3. **Disprove.** A new conversation gets the list and tries to show that each finding is wrong. Disproved ones are dropped. Those it could not get to are kept, but marked "not double-checked".
 4. **Check the answer.** The dispatcher drops findings about files that do not exist, keeps the ten most severe, and works out itself which lines GitHub can attach a comment to.
@@ -214,6 +216,8 @@ A passing test only proves what the test checks. So a second agent looks at each
 | No websites, and the repo's own agent instructions are ignored | The code may come from a stranger who wants a good review. |
 
 **How good is it?** In two runs with Qwen4-35B on ten small changes, it found all five planted bugs (a lost remainder, a cache that forgets what was read, an extra hotel night, an SQL injection, one page too many) and reported nothing on the five correct ones. A review took 81 to 295 seconds with four or five running at once. Ten small files are not proof for large changes. Repeat it with `tests/evaluate_reviews.py`, for example after changing the model.
+
+Another trial had five small changes to existing tests, each reviewed twice. All eight reviews of a test that was weakened, skipped or deleted without a reason reported it, and the two of a justified change reported nothing. These were obvious cases, so still look at the named tests yourself.
 
 **Keeping it short.** The first review on real work took 24 minutes: 20 of them in the second pass, where the model kept thinking about one finding. So there are three limits now.
 
@@ -303,6 +307,7 @@ Planning began on December 29, 2026. The system was built on December 30 as a ba
 | PR 11 and the next | Web search, questions and formatted answers | 148 |
 | Reviews | A second agent reviews pull requests | 190 |
 | Faster reviews | Time limits, restarts on new commits, a chat that does not wait | 204 |
+| Breaking changes | Changed tests are reported instead of blocking the pull request | 215 |
 
 ### Problems found along the way
 
@@ -318,20 +323,20 @@ Planning began on December 29, 2026. The system was built on December 30 as a ba
 
 ## 13. Tests and results
 
-**204 automated tests** run in about two minutes. Most start a real dispatcher and real containers, but replace the AI with a scripted agent that behaves badly on demand: it lies, cheats on tests, hangs, floods the disk, forges results or crashes. That makes failures repeatable, which a real model would not. GitHub is replaced by a stand-in.
+**215 automated tests** run in about two minutes. Most start a real dispatcher and real containers, but replace the AI with a scripted agent that behaves badly on demand: it lies, cheats on tests, hangs, floods the disk, forges results or crashes. That makes failures repeatable, which a real model would not. GitHub is replaced by a stand-in.
 
 GitHub Actions runs all of them for every pull request, on GitHub's own machines and without any secrets.
 
 | Test file | Tests | Covers |
 |---|---|---|
-| test_dispatcher.py | 27 | Job endings, limits, cancelling, restarts, API rules |
+| test_dispatcher.py | 30 | Job endings, limits, cancelling, restarts, API rules |
 | test_internet.py | 22 | Private addresses, allowlist tricks, expired access |
-| test_github.py | 26 | Pull requests, follow-ups, drafts, retries, blocked workflow changes |
-| test_monorepo.py | 6 | New projects, protected check script |
-| test_chat.py | 6 | Replies that continue a job, hidden requests, separate keys |
-| test_repair.py | 20 | Repairs that work, give up, are cancelled or survive a restart |
+| test_github.py | 27 | Pull requests, follow-ups, drafts, retries, blocked workflow changes |
+| test_monorepo.py | 8 | New projects, protected check script |
+| test_chat.py | 7 | Replies that continue a job, hidden requests, separate keys |
+| test_repair.py | 22 | Repairs that work, give up, are cancelled or survive a restart |
 | test_threads.py | 13 | Older databases, linked jobs, continued conversations and work, unsafe session files |
-| test_review.py | 56 | Findings that are kept or dropped, time limits, new commits, posting once, hostile answers, links, fixing |
+| test_review.py | 58 | Findings that are kept or dropped, time limits, new commits, posting once, hostile answers, links, fixing |
 | test_web.py | 23 | Web access, questions, hostile answers |
 | test_packages.py | 5 | Installs work, and 14 ways around the mirror do not |
 

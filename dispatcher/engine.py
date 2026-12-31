@@ -25,7 +25,8 @@ GRACE_S = 180         # extra time around the agent's own timeout to load its se
 VERIFY_TIMEOUT_S = 600
 PATCH_LIMIT = 5_000_000
 REPAIR = """The tests failed after your changes. Find the cause and fix it, then run them again. Do not weaken the tests.
-If the tests themselves are wrong, or the cause is outside this repo, change nothing and explain it.
+If the request changes what an old test checks, update that test and explain why. If a test is wrong for another reason, or the
+cause is outside this repo, change nothing and explain it.
 
 Command: {command}
 The end of its output:
@@ -47,7 +48,8 @@ tests() {  # lists changed test files: tests <kinds of change> [options]
 }
 """
 # Runs none of the agent's code, so the diff it prints can be trusted.
-EXPORT = FIND_TESTS + """tests MDT | sed 's/^/EDITED_TEST /'
+EXPORT = FIND_TESTS + """tests MT | sed 's/^/EDITED_TEST /'
+tests D | sed 's/^/DELETED_TEST /'
 tests A | sed 's/^/NEW_TEST /'
 # Files that can change how tests run. In a brand-new folder they affect nothing older.
 git diff --name-only --no-renames -z "$base" HEAD | while IFS= read -r -d '' f; do
@@ -71,8 +73,11 @@ VERIFY = FIND_TESTS + """tests A -z | xargs -0 -r rm -rf --
 tests MDT -z | xargs -0 -r git --literal-pathspecs checkout -q "$base" --
 """ + SETUP + """exec 2>&1; bash -c "$TEST_CMD"
 """
-# The same tests plus whatever tests the agent wrote.
-VERIFY_OWN = LOAD_RESULT + SETUP + """exec 2>&1; bash -c "$TEST_CMD"
+# The agent's version of the tests. RUNNERS are scripts that decide how tests run, so those stay the original ones.
+VERIFY_OWN = LOAD_RESULT + """if [ -n "$RUNNERS" ]; then
+  xargs -d '\\n' git --literal-pathspecs checkout -q "$base" -- <<<"$RUNNERS"
+fi
+""" + SETUP + """exec 2>&1; bash -c "$TEST_CMD"
 """
 
 
@@ -509,34 +514,52 @@ class Engine:
                                 + (". To drop the earlier work, close the pull request" if job["pr_branch"] else ""))
 
         notes = [n.split(" ", 1) for n in numstat.decode(errors="replace").splitlines() if "\t" not in n and " " in n]
-        edited, added, settings = ([n[1] for n in notes if n[0] == kind]
-                                   for kind in ("EDITED_TEST", "NEW_TEST", "SETTINGS"))
+        edited, deleted, added, settings = ([n[1] for n in notes if n[0] == kind]
+                                            for kind in ("EDITED_TEST", "DELETED_TEST", "NEW_TEST", "SETTINGS"))
+        # A script such as check.sh, which tests_path protects by name and which our own command starts, is not a test.
+        runners = [f for f in edited + deleted if f in repo.tests_path and f in f"{repo.test_command} {repo.setup_command}"]
+        edited, deleted = ([f for f in names if f not in runners] for names in (edited, deleted))
         warnings = job["warnings"]
-        if edited:
-            warnings.append("The agent edited existing tests. The originals were used for checking.")
-        if odd := [f for f in settings if f not in edited + added]:
-            warnings.append(f"The agent changed files that can affect how tests run: {', '.join(odd[:5])}")
+
+        def warn(text):
+            if text not in warnings:  # it may be there already, if we were restarted during this check
+                warnings.append(text)
+                self.store.update(job_id, warnings=warnings)
         if len(patch) >= PATCH_LIMIT - len(numstat) - len(SEPARATOR):
-            warnings.append("The diff is too large to show in full.")
-        self.store.update(job_id, warnings=warnings, files_changed=len(rows),
+            warn("The diff is too large to show in full.")
+        self.store.update(job_id, files_changed=len(rows),
                           lines_added=sum(int(r[0]) for r in rows if r[0].isdigit()),
                           lines_removed=sum(int(r[1]) for r in rows if r[1].isdigit()))
 
         env = {"TESTS": "\n".join(repo.tests_path), "CHECK": "original", "TEST_CMD": repo.test_command,
-               "SETUP_CMD": repo.setup_command, "SETUP_TIMEOUT": self.c.setup_timeout_s}
+               "SETUP_CMD": repo.setup_command, "RUNNERS": "\n".join(runners), "SETUP_TIMEOUT": self.c.setup_timeout_s}
         # Only repos that need packages get a network here, and it reaches nothing else.
         net = self.c.check_network if repo.setup_command else "none"
         code, out, timed_out = await self._check(job, folder, VERIFY, env, 100_000, tail=True, network=net)
         (folder / "tests.log").write_bytes(out)
-        if not code and (edited or added or repo.own_tests == "required"):
+        shown, changed = out, edited or deleted
+        # 91: the setup failed. 125: docker itself did. Neither says anything about the tests.
+        old_failed = bool(code) and (timed_out or code not in (91, 125))
+        if old_failed and changed or not code and (changed or added or repo.own_tests == "required"):
             own_code, own_out, own_late = await self._check(
                 job, folder, VERIFY_OWN, {**env, "CHECK": "own"}, 100_000, tail=True, network=net)
             (folder / "tests.log").write_bytes(out + b"\n== with the agent's own tests ==\n" + own_out)
-            if own_code and repo.own_tests == "required":
+            if old_failed and own_code:
+                shown = (b"With the original tests:\n" + out[-2500:] + b"\n\nWith your version of the tests:\n" + own_out[-2500:])
+            elif old_failed:  # a breaking change, or a weakened test: the reviewer and you judge which
+                code, timed_out = 0, False
+            elif own_code and repo.own_tests == "required":
                 code, out, timed_out = own_code, own_out, own_late
+                shown = out
             elif own_code:
-                warnings.append("The original tests pass, but the agent's own tests fail.")
-                self.store.update(job_id, warnings=warnings)
+                warn("The original tests pass, but the agent's own tests fail.")
+        # New settings inside a test folder are normal, unless the result depends on the agent's version of the tests.
+        if odd := runners + [f for f in settings if f not in runners and (f not in added or old_failed)]:
+            warn(f"The agent changed files that can affect how tests run: {', '.join(odd[:5])}")
+        if not old_failed:  # then a file that only got new lines, such as one more test, is not worth a notice
+            edited = [f for f in edited if [r[1] for r in rows if r[2] == f] != ["0"]]
+        self.store.update(job_id, old_tests_failed=int(old_failed), tests_note=results.tests_note(
+            edited, deleted, old_failed, not code) if edited or deleted else None)
         detail = None
         if timed_out:
             detail = "the tests did not finish in time"
@@ -545,11 +568,10 @@ class Engine:
         self.store.update(job_id, detail=detail, verify_seconds=round(time.time() - started, 1))
         if repo.github and not detail:
             return self.store.update(job_id, status="publishing")
-        # 91: the setup failed. 125: docker itself did. Neither is something the agent can fix by trying again.
         if code and not timed_out and code not in (91, 125) and job["repair"] < self.c.max_repairs:
             if self.store.get(job_id)["cancel_requested"]:
                 raise Cancelled
-            task = REPAIR.format(command=repo.test_command, output=github.clean(out.decode(errors="replace")).strip()[-6000:])
+            task = REPAIR.format(command=repo.test_command, output=github.clean(shown.decode(errors="replace")).strip()[-6000:])
             with self.store.together():
                 self.store.add(job["repo"], task, job["timeout_s"], f"repair:{job_id}", job_id, repair=job["repair"] + 1)
                 self._finish(job_id, "tests_failed", detail=detail)

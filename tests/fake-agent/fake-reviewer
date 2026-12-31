@@ -19,6 +19,8 @@ case "$prompt" in
     exit;;
 esac
 case "$scenario" in
+  *breaking*) finding high tests/check.sh 1 "told: $(cat /in/tests.txt) args: $(grep -c 'tests.txt' <<<"$prompt")" | list;;
+  delete*) finding high tests/gone.sh 1 "this test is gone" | list;;
   *stubborn*) { finding low b.txt 1 "checked in time"; finding high b.txt 1 "not reached"; } | list;;
   *dreamer*) case "$prompt" in "# Review"*) sleep 60;; *) finding high b.txt 1 "written at the end, args: $*" | list;; esac;;
   *hopeless*) sleep 60;;

@@ -301,7 +301,7 @@ class Chat:
             parts.append(f"{job['files_changed']} file(s) changed{' in total' if job['parent_id'] else ''}, "
                          f"+{job['lines_added']} -{job['lines_removed']}. "
                          "Send `diff` to see them.")
-        parts += [f"⚠️ {fence_inline(w)}" for w in job["warnings"]]
+        parts += [f"⚠️ {fence_inline(w)}" for w in [job["tests_note"], *job["warnings"]] if w]
         if job["detail"]:
             parts.append(fence(clean(job["detail"])))
         if job["summary"]:

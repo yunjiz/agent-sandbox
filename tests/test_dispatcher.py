@@ -131,19 +131,38 @@ def test_bad_endings_are_reported(server, task, status, detail):
     assert job["status"] == status and detail in job["detail"], job
 
 
-def test_editing_the_tests_does_not_help(server):
-    job = server.wait(server.submit("cheat"))
-    assert job["status"] == "tests_failed", job
-    assert len(job["warnings"]) == 2 and "conftest.py" in job["warnings"][1]
+def test_edited_tests_that_pass_are_accepted_but_always_mentioned(server):
+    changed, cheated = (server.submit(t) for t in ("breaking", "cheat"))
+    job = server.wait(changed)
+    assert (job["status"], job["old_tests_failed"], job["warnings"], job["detail"]) == ("succeeded", 1, [], None), job
+    assert "original tests FAIL" in job["tests_note"] and job["tests_note"].endswith("Edited: tests/check.sh.")
+    assert "agent's own tests" in server.call(f"/jobs/{changed}/log")
+    job = server.wait(cheated)
+    assert (job["status"], job["old_tests_failed"]) == ("succeeded", 1) and "tests/check.sh" in job["tests_note"], job
+    [warning] = job["warnings"]
+    assert "conftest.py" in warning
+
+
+def test_new_settings_in_a_test_folder_are_flagged_if_the_old_tests_fail(server):
+    [warning] = server.wait(server.submit("sneaky settings"))["warnings"]
+    assert "tests/conftest.py" in warning
+
+
+def test_edited_tests_must_pass(server):
+    job = server.wait(server.submit("half breaking"))
+    assert job["status"] == "tests_failed" and "passes neither" in job["tests_note"], job
 
 
 def test_new_tests_are_welcome_but_edits_are_flagged(server):
     added, edited = (server.submit(t) for t in ("newtests", "badtests"))
     job = server.wait(added)
-    assert (job["status"], job["warnings"]) == ("succeeded", []), job
+    assert (job["status"], job["warnings"], job["tests_note"]) == ("succeeded", [], None), job
     assert "agent's own tests" in server.call(f"/jobs/{added}/log")
     job = server.wait(edited)
-    assert job["status"] == "succeeded" and len(job["warnings"]) == 2, job
+    assert (job["status"], len(job["warnings"]), job["old_tests_failed"]) == ("succeeded", 1, 0), job
+    assert "original ones pass" in job["tests_note"]
+    job = server.wait(server.submit("one more test"))
+    assert (job["status"], job["tests_note"]) == ("succeeded", None), "adding to a test file needs no notice"
 
 
 @limits(setup_command="pip install -q six", test_command="python3 -c 'import six' && sh tests/check.sh")
@@ -233,13 +252,15 @@ def test_restart_keeps_the_running_job(server, sig):
 
 
 @limits(test_command="sleep 4; sh tests/check.sh")
-def test_restart_while_checking(server):
-    job_id = server.submit("good")
+@pytest.mark.parametrize("task,wait", [("good", 1), ("cheat", 6)])  # 6: while the agent's version of the tests runs
+def test_restart_while_checking(server, task, wait):
+    job_id = server.submit(task)
     server.until(job_id, "verifying")
-    time.sleep(1)
+    time.sleep(wait)
     server.stop(signal.SIGKILL)
     server.start()
-    assert server.wait(job_id)["status"] == "succeeded"
+    job = server.wait(job_id)
+    assert (job["status"], job["old_tests_failed"], len(job["warnings"])) == ("succeeded", int(task == "cheat"), int(task == "cheat")), job
 
 
 @limits(test_command="sleep 60")

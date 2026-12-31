@@ -80,10 +80,11 @@ checking = svg(700, 232,
     box(150, 62, 150, 82, "1. Read", "list changed files", "flag edited tests", "no agent code runs", k="check"),
     box(338, 62, 150, 82, "2. Original tests", "put the old tests back,", "remove new ones,", "then run", k="check"),
     box(526, 62, 160, 82, "3. Agent's tests", "run its own version", "if it touched tests, or if", "they are required", k="check"),
-    line((112, 103), (149, 103)), line((300, 103), (337, 103)), line((488, 103), (525, 103), label="pass", at=(506, 97), anchor="middle"),
+    line((112, 103), (149, 103)), line((300, 103), (337, 103)), line((488, 103), (525, 103), label="pass*", at=(506, 97), anchor="middle"),
     line((225, 62), (225, 32), label="nothing changed", at=(225, 26), anchor="middle"), line((413, 144), (413, 183), label="fail", at=(420, 166)), line((606, 144), (606, 183)),
     box(360, 184, 106, 36, "tests_failed", k="bad"), box(526, 184, 160, 36, "Verdict", k="core"),
     text(8, 166, "Each numbered step is a new", 9.5, "start"), text(8, 179, "container with no model and no", 9.5, "start"), text(8, 192, "way to change the commits.", 9.5, "start"),
+    text(8, 214, "* or fail, if it changed", 9.5, "start"), text(8, 226, "old tests: you are told", 9.5, "start"),
     label="How a result is checked in three clean containers")
 
 if __name__ == "__main__":
