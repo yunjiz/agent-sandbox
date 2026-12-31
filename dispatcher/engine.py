@@ -126,7 +126,7 @@ class Engine:
             self._supervise(job["id"])
         elif job["cancel_requested"]:
             self._finish(job["id"], "cancelled")
-        elif job["attempts"] < self.c.max_attempts:
+        elif job["attempts"] - job["restarts"] < self.c.max_attempts:
             log.info("job %s: sandbox is gone, queueing again", job["id"])
             self.store.update(job["id"], status="queued", started_at=None)
         else:
@@ -234,7 +234,8 @@ class Engine:
         self.tasks[job_id] = task
 
         def done(_):
-            self.tasks.pop(job_id, None)
+            if self.tasks.get(job_id) is task:
+                del self.tasks[job_id]
             self._wake.set()
         task.add_done_callback(done)
 
@@ -249,6 +250,8 @@ class Engine:
                 ending = await self._run_agent(self.store.get(job_id))
                 await self._remove(job_id)
                 self._close_internet(self.store.get(job_id))
+                if ending == review.OUTDATED:
+                    return self.reviews.restart(self.store.get(job_id))
                 is_review = self.store.get(job_id)["kind"] == "review"
                 ending = ending or is_review and self.reviews.conclude(self.store.get(job_id))
                 if ending:
@@ -276,7 +279,8 @@ class Engine:
         if not await self._inspect(job_id):
             await self._start_sandbox(job, folder)
 
-        deadline = job["started_at"] + job["timeout_s"] + self.c.setup_timeout_s + GRACE_S
+        is_review = job["kind"] == "review"  # its time includes the setup
+        deadline = job["started_at"] + job["timeout_s"] + (60 if is_review else self.c.setup_timeout_s + GRACE_S)
         seen, last_activity, ending = -1, time.monotonic(), None
         while True:
             state = await self._inspect(job_id)
@@ -291,6 +295,8 @@ class Engine:
                 seen, last_activity = size, time.monotonic()
             if self.store.get(job_id)["cancel_requested"]:
                 ending = ("cancelled", None)
+            elif is_review and await self.reviews.outdated(self.store.get(job_id)):
+                ending = review.OUTDATED
             elif time.time() > deadline:
                 ending = ("timed_out", "did not stop in time; unfinished work was lost")
             elif time.monotonic() - last_activity > self.c.stuck_s:
@@ -334,8 +340,9 @@ class Engine:
         extra = []
         if is_review:  # no websites, whatever the repo's setting: the code may be a stranger's
             await self.reviews.prepare(job, folder)
+            extra = ["-e", f"THINKING={self.c.review_thinking}"]
             if not job["background"]:
-                extra = ["-e", f"NOTE={job['task'][:2000]}"]
+                extra += ["-e", f"NOTE={job['task'][:2000]}"]
         else:
             await self._prepare_code(job, repo, folder)
             if repo.internet != "packages":
@@ -579,6 +586,8 @@ class Engine:
                 self.store.update(job_id, pr_url=url, pr_number=pr_number(url), pr_error=None)
                 if passed and not job["pr_branch"]:  # a new pull request; later versions are reviewed if you ask
                     self.reviews.published(job, url, pr_number(url))
+            if job["pr_branch"]:
+                self.reviews.pushed(repo.github, job["pr_number"])
         except Exception as e:
             log.warning("job %s: no pull request: %s", job_id, e)
             self.store.update(job_id, pr_error=str(e)[:1000])

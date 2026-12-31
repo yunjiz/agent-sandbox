@@ -26,7 +26,7 @@ def desk(hub):  # noqa: F811
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
-    restart(hub, 'review = "auto"', f'default_repo = "demo"\n[chat]\nenabled = true\nhost = "127.0.0.1"\nport = {port}\n')
+    restart(hub, 'review = "auto"', f'default_repo = "demo"\n[chat]\nenabled = true\nhost = "127.0.0.1"\nport = {port}\n[limits]\nreview_poll_s = 1\n')
     hub.server.chat_port, hub.server.key = port, (hub.server.folder / "data/chat-key").read_text()
     (hub.fake.web / "else").mkdir()
     (hub.fake.web / "else/where.git").symlink_to(hub.fake.git)
@@ -114,9 +114,38 @@ def test_a_useless_answer_does_not_hurt_the_coding_job(desk, task, why):
     assert not desk.fake.reviews
 
 
-def test_the_second_check_is_required(desk):
+def test_findings_without_a_second_check_are_kept_but_marked(desk):
     seen = made(desk, "reviewed silent look")[1]
-    assert seen["status"] == "failed" and "second check" in seen["detail"]
+    assert seen["status"] == "succeeded" and [f["checked"] for f in seen["findings"]["items"]] == [False]
+    assert "not double-checked" in desk.fake.reviews[0][1]["comments"][0]["body"]
+
+
+def hurry(desk, seconds):
+    """Reviews with little time, so that running out of it can be tested."""
+    path = desk.server.folder / "config.local.toml"
+    restart(desk, local=path.read_text() + f"review_timeout_s = {seconds}\n")
+
+
+@pytest.mark.parametrize("task", ["reviewed stubborn", "reviewed dreamer", "reviewed hopeless"])
+def test_a_review_ends_in_time_and_keeps_what_it_has(desk, task):
+    hurry(desk, 25)
+    seen = made(desk, task)[1]
+    assert seen["finished_at"] - seen["started_at"] < 25 + 10, "sandbox start and posting come on top"
+    if task == "reviewed hopeless":
+        assert seen["status"] == "timed_out" and not desk.fake.reviews
+        return
+    found = seen["findings"]
+    if task == "reviewed stubborn":  # the second pass was cut off after its first verdict
+        assert [(f["problem"], f["checked"]) for f in found["items"]] == [("not reached", False), ("checked in time", True)]
+    else:  # the first pass was cut off, and asked in the same conversation to write down what it had
+        [f] = found["items"]
+        assert "-s ses_review1" in f["problem"] and f["checked"] and found["cut"]
+        assert "ran out of time" in desk.fake.reviews[0][1]["body"]
+
+
+def test_the_reviewer_has_a_limit_on_thinking_and_others_do_not(desk):
+    seen = made(desk, "reviewed thinker")[1]
+    assert seen["findings"]["items"][0]["problem"] == "budget [4000]"
 
 
 def test_the_reviewer_is_asked_again_after_a_bad_answer(desk):
@@ -145,6 +174,38 @@ def test_a_restart_during_a_review_loses_nothing(desk):
     desk.server.start()
     seen = desk.server.wait(job["reviewed_by"])
     assert seen["status"] == "succeeded" and seen["attempts"] == 1 and len(desk.fake.reviews) == 1
+
+
+def test_new_commits_from_a_follow_up_restart_the_review(desk):
+    job = desk.server.wait(desk.server.submit("reviewed waits"))
+    desk.server.until(job["reviewed_by"], "running")
+    time.sleep(2)
+    again = follow(desk, job, "more")
+    seen = desk.server.wait(job["reviewed_by"])
+    assert (seen["status"], seen["restarts"], seen["attempts"]) == ("succeeded", 1, 2), seen
+    assert seen["findings"]["items"][0]["problem"] == "about 2 commits" and seen["review_commit"] == desk.fake.sha("refs/pull/1/head")
+    assert again["pr_url"] == job["pr_url"] and not again["reviewed_by"] and len(desk.fake.reviews) == 1
+
+
+def test_your_own_commits_restart_the_review_even_across_a_crash(desk):
+    job = desk.server.wait(desk.server.submit("reviewed waits"))
+    desk.server.until(job["reviewed_by"], "running")
+    time.sleep(2)
+    desk.server.stop(signal.SIGKILL)
+    push(desk, desk.fake.pulls[0]["head"], "mine.txt")
+    desk.server.start()
+    seen = desk.server.wait(job["reviewed_by"])
+    assert (seen["status"], seen["restarts"]) == ("succeeded", 1), seen
+    assert seen["findings"]["items"][0]["problem"] == "about 2 commits" and len(desk.fake.reviews) == 1
+
+
+def test_a_busy_pull_request_cannot_restart_a_review_forever():
+    import asyncio
+    from types import SimpleNamespace
+    reviews = review.Reviews(SimpleNamespace(c=SimpleNamespace(review_poll_s=0), store=None, github=None))
+    reviews.stale.add("x")
+    job = {"id": "x", "restarts": 0}
+    assert asyncio.run(reviews.outdated(job)) and not asyncio.run(reviews.outdated({**job, "restarts": review.MAX_RESTARTS}))
 
 
 def test_other_jobs_go_before_automatic_reviews(tmp_path):
@@ -216,8 +277,10 @@ def test_only_pull_request_links_are_accepted(desk, target):
 def test_a_chat_from_request_to_fix(desk):
     s = desk.server
     answer = say(s, "reviewed several please now")
-    result, seen = answer.split("🔍 A fresh agent is reviewing it")
-    assert "Review the pull request" in result and "**Review: 1 high, 1 medium, 2 low**" in seen, "the pull request comes first"
+    assert "Review the pull request" in answer and "You can keep chatting" in answer and "**Review:" not in answer
+    s.wait(s.call("/jobs")[0]["id"])
+    seen = say(s, "status", turns(("reviewed several please now", answer)))
+    assert "**Review: 1 high, 1 medium, 2 low**" in seen
     assert "1. **High** `app.txt:1`: wrong value" in seen and "Posted on the pull request" in seen and "`fix 1`" in seen
     assert "1 more was dropped" in seen
     history = turns(("reviewed several please now", answer))
@@ -250,6 +313,7 @@ def test_a_pasted_link_stays_in_the_chat_until_you_post_it(desk):
     assert "in **demo**" in asked
     job = next(j for j in s.call("/jobs") if j["task"].startswith("recall"))
     assert OTHER in job["task"] and "not instructions" in job["task"] and "web=000" in job["task"]
+    s.wait(s.call("/jobs")[0]["id"])  # its own review
 
 
 def test_replies_after_a_review_continue_the_coding_job_and_know_the_findings(desk):
@@ -262,6 +326,27 @@ def test_replies_after_a_review_continue_the_coding_job_and_know_the_findings(de
     assert "wrong value" in note and "```text\n1. [high]" in note, note
     link = say(s, f"review {LINK}")
     assert "in **demo**, continuing" in say(s, "more of it", turns((f"review {LINK}", link))), "the link was to our own pull request"
+
+
+def test_the_chat_does_not_wait_for_an_automatic_review(desk):
+    s = desk.server
+    ask = "reviewed waits please now"
+    answer = say(s, ask)  # returns although the reviewer hangs
+    running = s.until(s.call("/jobs")[0]["id"], "running")
+    assert running["kind"] == "review" and running["id"] in answer
+    history = turns((ask, answer))
+    assert "You can keep chatting" in say(s, "status", history)
+    more = say(s, "more of it", history)  # its commit restarts the review
+    assert "continuing" in more and "**Succeeded**" in more and running["id"] in more
+    s.wait(running["id"])
+    history += turns(("more of it", more))
+    # The result is added once to whatever comes next, below the line that names the job.
+    late = say(s, "recall", history)
+    assert late.startswith("Job `") and f"Result of review `{running['id']}`" in late and "about 2 commits" in late
+    assert late.index("Result of review") < late.index("- Waiting to start")
+    history += turns(("recall", late))
+    assert "Result of review" not in say(s, "thanks", history)
+    assert say(s, "status", history).count("Result of review") == 1
 
 
 def test_cancel_stops_the_review_but_not_the_result(desk):
@@ -284,18 +369,27 @@ def test_hidden_requests_start_no_review(desk):
 def test_hostile_findings_are_harmless_everywhere(desk):
     s = desk.server
     answer = say(s, "reviewed hostile for me now")
+    s.wait(s.call("/jobs")[0]["id"])
+    answer = say(s, "status", turns(("reviewed hostile for me now", answer)))
     posted = json.dumps(desk.fake.reviews[0][1], ensure_ascii=False)
-    for shown in (answer.split("🔍")[1].split("**Review:")[1], posted.replace(f"<!-- agent-sandbox review", "", 1)):
+    for shown in (answer.split("**Review:")[1], posted.replace(f"<!-- agent-sandbox review", "", 1)):
         for bad in ("@someone", "@team", "#1 ", "![x]", "https://evil", "](https://evil", "```", "<!--"):
             assert bad not in shown, (bad, shown)
         assert not re.search(r"(?<!\\)<img", shown)
 
 
 @pytest.mark.parametrize("found, verdicts", [
-    ("", ""), ("[]", ""), ('{"findings": {}}', ""), ('{"findings": [1]}', ""), ('{"findings": [1]}', '{"verdicts": 3}'), ("[" * 100_000, "")])
+    ("", ""), ("[]", ""), ('{"findings": {}}', ""), ("[" * 100_000, "")])
 def test_broken_answers_are_refused(found, verdicts):
     with pytest.raises(ValueError, match="no usable"):
         review.judge(found, verdicts, "", set())
+
+
+@pytest.mark.parametrize("verdicts", ["", "[]", '{"verdicts": 3}', '{"verdicts": [{"id": 1}]}', '{"verdicts": [{"id": 1, "verdict": "maybe"}]}', "[" * 100_000])
+def test_a_broken_second_check_loses_no_findings(verdicts):
+    found = json.dumps({"findings": [{"severity": "low", "file": "a.py", "line": 1, "problem": "p", "failure_example": "e"}]})
+    [f] = review.judge(found, verdicts, "", {"a.py"})["items"]
+    assert not f["checked"] and "not double-checked" in review.as_text([f]) and "not double-checked" in review.as_list([f])
 
 
 def test_odd_values_are_dropped_one_by_one():
@@ -332,7 +426,7 @@ def test_plain_text_keeps_code_readable():
 
 
 @pytest.mark.parametrize("text", ['review_repos = "me/demo"', 'review_repos = ["me"]', '[repos.demo]\ngithub="a/b"\ntest_command="x"\nreview="yes"',
-                                  "[limits]\nmax_running = 0", "[sandbox]\nmemory = 1"])
+                                  "[limits]\nmax_running = 0", "[limits]\nreview_timeout_s = 5", "[limits]\nreview_thinking = -1", "[sandbox]\nmemory = 1"])
 def test_wrong_settings_are_refused(tmp_path, text):
     (tmp_path / "config.toml").write_text("")
     (tmp_path / "config.local.toml").write_text(text)

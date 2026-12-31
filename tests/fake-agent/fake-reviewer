@@ -8,7 +8,10 @@ finding(){ jq -n --arg s "$1" --arg f "$2" --argjson l "$3" --arg p "$4" --arg e
 list(){ jq -s '{findings:.}' >/workspace/findings.json; }
 case "$prompt" in
   "# Check"*)
-    case "$scenario" in *silent*) exit;; esac
+    case "$scenario" in
+      *silent*) exit;;
+      *stubborn*) echo '{"verdicts":[{"id":1,"verdict":"confirmed"}]}' >/workspace/verdicts.json; sleep 60;;
+    esac
     # Confirms everything except what says "doubtful", and lowers what says "overrated".
     jq '{verdicts:[.findings[]|{id,verdict:(if (.problem|test("doubtful")) then "wrong" else "confirmed" end),
       severity:(if (.problem|test("overrated")) then "low" else .severity end),reason:"tried it"}]}' \
@@ -16,6 +19,13 @@ case "$prompt" in
     exit;;
 esac
 case "$scenario" in
+  *stubborn*) { finding low b.txt 1 "checked in time"; finding high b.txt 1 "not reached"; } | list;;
+  *dreamer*) case "$prompt" in "# Review"*) sleep 60;; *) finding high b.txt 1 "written at the end, args: $*" | list;; esac;;
+  *hopeless*) sleep 60;;
+  *waits*) # Hangs on the first version of the pull request, and is quick on any later one.
+    [ "$(git rev-list --count origin/main-before..HEAD)" -gt 1 ] || sleep 60
+    finding high b.txt 1 "about $(git rev-list --count origin/main-before..HEAD) commits" | list;;
+  *thinker*) finding high b.txt 1 "budget $(jq -c '[.providers[].models[].body.thinking_token_budget]' ~/.config/opencode/opencode.jsonc)" | list;;
   *clean*) list </dev/null;;
   *several*) { finding low b.txt 2 "a small thing"; finding high app.txt 1 "wrong value" "read it"; finding medium app.txt 77 "far away"
                finding high app.txt 1 "doubtful claim"; finding high nowhere.py 1 "invented file"; finding high b.txt 1 "overrated"; } | list;;

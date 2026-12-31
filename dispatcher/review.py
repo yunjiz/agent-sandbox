@@ -4,16 +4,22 @@ Inside its sandbox the reviewer lists problems, and a second pass tries to dispr
 (image/run-review.sh). Everything it writes is untrusted, so this file decides what is kept,
 where it is shown and what is posted. A review never blocks, approves, merges or fixes anything.
 """
+import asyncio
 import json
+import logging
 import re
+import time
 
 from . import results
 from .github import START, GitHubError, clean, fence, fence_inline, plain, title
 
+log = logging.getLogger("dispatcher")
 LINK = re.compile(r"https://github\.com/([A-Za-z0-9-]+/(?!\.{1,2}/)[A-Za-z0-9._-]+)/pull/([1-9]\d{0,8})(?![\w])[^\s<>()\[\]]*")
 SEVERITIES = ("high", "medium", "low")
 CHOICE = r"all|high|medium|low|\d{1,2}(?:(?:\s*,\s*|\s+and\s+|\s+)\d{1,2})*"
 MAX_FINDINGS = 10
+MAX_RESTARTS = 5  # after that, a review of a busy pull request may finish on an older commit
+OUTDATED = ("outdated", None)  # how the engine ends a sandbox whose review should begin again
 KNOWN = ("code", "review")  # kinds of jobs that exist today; older databases may have others
 FIX = """{heading}
 
@@ -66,11 +72,11 @@ def judge(found, verdicts, patch, files):
         raise ValueError("the reviewer gave no usable list of findings") from None
     if not found:
         return {"items": [], "disproved": 0, "unusable": 0, "more": 0}
-    try:
+    try:  # what has no verdict, for whatever reason, is kept but marked: a real problem should not get lost
         checked = {v["id"]: v for v in json.loads(verdicts)["verdicts"]
                    if isinstance(v, dict) and type(v.get("id")) is int}
     except (ValueError, KeyError, TypeError, RecursionError):
-        raise ValueError("the second check of the findings gave no usable answer") from None
+        checked = {}
 
     shown, items, disproved, unusable = diff_lines(patch), [], 0, 0
     for i, f in enumerate(found[:50], 1):
@@ -83,16 +89,16 @@ def judge(found, verdicts, patch, files):
             unusable += 1  # also when it names a file that does not exist
             continue
         verdict = checked.get(i, {})
-        if verdict.get("verdict") != "confirmed":
+        if verdict.get("verdict") == "wrong":
             disproved += 1
             continue
         if verdict.get("severity") in SEVERITIES:
             severity = verdict["severity"]
         line = f.get("line")
         line = line if type(line) is int and 0 < line < 10_000_000 else None
-        items.append({"severity": severity, "file": file, "line": line, "inline": line in shown.get(file, ()),
+        items.append({"severity": severity, "file": file, "line": line, "checked": verdict.get("verdict") == "confirmed", "inline": line in shown.get(file, ()),
                       "problem": problem, "failure_example": example})
-    items.sort(key=lambda f: SEVERITIES.index(f["severity"]))
+    items.sort(key=lambda f: (SEVERITIES.index(f["severity"]), not f["checked"]))
     more = max(0, len(items) - MAX_FINDINGS)
     return {"items": [{"n": n, **f} for n, f in enumerate(items[:MAX_FINDINGS], 1)],
             "disproved": disproved, "unusable": unusable, "more": more}
@@ -104,6 +110,10 @@ def where(f):
     return f["file"] + (f":{f['line']}" if f["line"] else "")
 
 
+def mark(f):
+    return "" if f.get("checked", True) else " (not double-checked)"
+
+
 def count(items):
     parts = [f"{n} {s}" for s in SEVERITIES if (n := sum(f["severity"] == s for f in items))]
     return ", ".join(parts) or "no problems found"
@@ -111,18 +121,21 @@ def count(items):
 
 def as_text(items):
     """For another agent or a terminal. Put it in a fence()."""
-    return "\n\n".join(f"{f['n']}. [{f['severity']}] {where(f)}\nProblem: {f['problem']}\nExample: {f['failure_example']}"
+    return "\n\n".join(f"{f['n']}. [{f['severity']}] {where(f)}{mark(f)}\nProblem: {f['problem']}\nExample: {f['failure_example']}"
                        for f in items)
 
 
 def as_list(items):
     """For people. plain() keeps the reviewer's text from mentioning, linking or loading anything."""
-    return "\n".join(f"{f['n']}. **{f['severity'].capitalize()}** {fence_inline(where(f))}: {plain(f['problem'])}\n\n"
+    return "\n".join(f"{f['n']}. **{f['severity'].capitalize()}**{mark(f)} {fence_inline(where(f))}: {plain(f['problem'])}\n\n"
                      f"   Example: {plain(f['failure_example'])}\n" for f in items)
 
 
+CUT = "The reviewer ran out of time, so it may have missed something."
+
+
 def left_out(findings):
-    notes = []
+    notes = [CUT] if findings.get("cut") else []
     if n := findings["disproved"]:
         notes.append(f"{n} more {'was' if n == 1 else 'were'} dropped, because a second check could not confirm {'it' if n == 1 else 'them'}.")
     if n := findings["unusable"]:
@@ -136,7 +149,7 @@ def for_github(job, newer, with_comments):
     """The review's main text, and its comments on single lines."""
     items = job["findings"]["items"]
     inline = [f for f in items if f["inline"]] if with_comments else []
-    parts = [f"**Automatic review: {count(items)}**"]
+    parts = [f"**Automatic review: {count(items)}**"] + ([CUT] if job["findings"].get("cut") else [])
     if rest := [f for f in items if f not in inline]:
         parts.append(as_list(rest))
     if inline:
@@ -144,7 +157,7 @@ def for_github(job, newer, with_comments):
     parts.append(f"---\nWritten by an AI model, not by the owner of this account, and it may be wrong. Reviewed commit: "
                  f"{job['review_commit'][:12]}{', and there are newer ones by now' if newer else ''}. agent-sandbox job `{job['id']}`.")
     comments = [{"path": f["file"], "line": f["line"], "side": "RIGHT",
-                 "body": f"**{f['n']}. {f['severity'].capitalize()}** (AI review): {plain(f['problem'])}\n\n"
+                 "body": f"**{f['n']}. {f['severity'].capitalize()}** (AI review{', not double-checked' if mark(f) else ''}): {plain(f['problem'])}\n\n"
                          f"Example: {plain(f['failure_example'])}"} for f in inline]
     return "\n\n".join(parts), comments
 
@@ -154,6 +167,8 @@ def for_github(job, newer, with_comments):
 class Reviews:
     def __init__(self, engine):
         self.engine, self.c, self.store, self.github = engine, engine.c, engine.store, engine.github
+        self.stale = set()       # reviews of code we have just added to
+        self.looked = {}         # when we last asked GitHub for new commits, per review
 
     def _name(self, pr_repo):
         """Our name for a GitHub repo, or None if it is not in the config."""
@@ -173,7 +188,7 @@ class Reviews:
             raise Problem(f'Reviews are turned off for {name} (review = "off" in the config).')
         parent = parent or (name and self.store.by_pull(name, number))
         return self.engine.submit(
-            name or pr_repo, task, self.c.timeout_s, key, parent["id"] if parent else None, "review",
+            name or pr_repo, task, self.c.review_timeout_s, key, parent["id"] if parent else None, "review",
             pr_repo=pr_repo, pr_number=number, pr_url=url or f"https://github.com/{pr_repo}/pull/{number}",
             background=background, post_review=int(post))[0]
 
@@ -182,6 +197,37 @@ class Reviews:
         repo = self.c.repos[job["repo"]]
         if repo.review == "auto":
             self.start(repo.github, number, f"Review {url}", True, f"review:{repo.github}#{number}", 1, job, url)
+
+    def pushed(self, pr_repo, number):
+        """Called when a coding job has added to a pull request."""
+        if job := self.store.unfinished_review(pr_repo, number):
+            self.stale.add(job["id"])
+
+    async def outdated(self, job):
+        """Whether the pull request has newer code than a running review looks at. Called every second."""
+        if job["restarts"] >= MAX_RESTARTS:
+            return False
+        if job["id"] in self.stale:
+            return True
+        if time.monotonic() - self.looked.get(job["id"], -1e9) < self.c.review_poll_s:
+            return False
+        self.looked[job["id"]] = time.monotonic()
+        try:
+            pull = await asyncio.wait_for(self.github.pull(job["pr_repo"], job["pr_number"]), 10)
+            return pull["head"]["sha"] != job["review_commit"]
+        except Exception as e:  # not worth losing a review for
+            log.info("job %s: could not look for new commits: %s", job["id"], e)
+            return False
+
+    def restart(self, job):
+        """Lets the same job begin again on the newest code. Its sandbox is gone by now."""
+        log.info("job %s: new commits, starting again", job["id"])
+        self.store.update(job["id"], status="queued", started_at=None, restarts=job["restarts"] + 1,
+                          start_note="New commits arrived, so the review begins again on the newest version")
+
+    def running(self, job):
+        """The unfinished review in a job's conversation, if any."""
+        return next((j for j in reversed(self.store.thread(job["thread_id"])) if j["kind"] == "review" and not j["finished_at"]), None)
 
     def again(self, job):
         """Reviews the newest version of the pull request a job is about."""
@@ -253,6 +299,8 @@ class Reviews:
 
     async def prepare(self, job, folder):
         """Puts the pull request's code and its changes in the job's folder."""
+        self.stale.discard(job["id"])
+        self.looked[job["id"]] = time.monotonic()
         pull = await self.github.pull(job["pr_repo"], job["pr_number"])
         head, patch, files = await self.github.prepare_review(
             job["pr_repo"], pull, folder / "in/repo.bundle", folder / "work.git", keep=bool(self._name(job["pr_repo"])))
@@ -276,6 +324,12 @@ class Reviews:
                              set((folder / "files.txt").read_text().split("\0")))
         except ValueError as e:
             return "failed", str(e)
+        try:
+            findings["cut"] = json.loads(read("result.json"))["cut"] is True
+        except (ValueError, KeyError, TypeError, RecursionError):
+            findings["cut"] = False
+        self.stale.discard(job["id"])
+        self.looked.pop(job["id"], None)
         self.store.update(job["id"], findings=json.dumps(findings))
         return None if job["post_review"] else ("succeeded", None)
 

@@ -199,7 +199,7 @@ A passing test only proves what the test checks. So a second agent looks at each
 
 1. **Prepare.** The dispatcher fetches the pull request and lists its changes. The reviewer gets the code, the changes and what you asked for, but not the coding agent's conversation or summary, which could talk it into agreeing.
 2. **Find.** It reads the change and tries difficult input. Each finding needs a file, a line and a concrete example of what goes wrong.
-3. **Disprove.** A new conversation gets the list and tries to show that each finding is wrong. Only confirmed ones are kept.
+3. **Disprove.** A new conversation gets the list and tries to show that each finding is wrong. Disproved ones are dropped. Those it could not get to are kept, but marked "not double-checked".
 4. **Check the answer.** The dispatcher drops findings about files that do not exist, keeps the ten most severe, and works out itself which lines GitHub can attach a comment to.
 5. **Show and post.** One GitHub review of the kind "comment", which neither approves nor blocks. A hidden marker makes posting safe to repeat.
 
@@ -207,11 +207,28 @@ A passing test only proves what the test checks. So a second agent looks at each
 |---|---|
 | Nothing is fixed until you send `fix` | A false alarm could make good code worse. |
 | Only new pull requests are reviewed automatically | Each review costs a few minutes of model time. |
-| Other jobs go before automatic reviews | Nobody is waiting for those. |
+| Other jobs go before automatic reviews, and the chat does not wait for them | You can go on working. The result is added to the next reply. |
+| New commits restart a running review | A review of old code is of little use. The dispatcher knows about its own commits, and looks for yours every 30 seconds. After five restarts a review may finish anyway. |
+| At most 10 minutes, and 4,000 tokens of thinking per step | See below. |
 | A pasted link is reviewed in the chat only | It may be someone else's project. Posting needs `post`, and the repo must be on your list. |
 | No websites, and the repo's own agent instructions are ignored | The code may come from a stranger who wants a good review. |
 
-**How good is it?** In one run with Qwen4-35B on ten small changes, it found all five planted bugs (a lost remainder, a cache that forgets what was read, an extra hotel night, an SQL injection, one page too many) and reported nothing on the five correct ones. A review took 81 to 265 seconds with four or five running at once. Ten small files are not proof for large changes. Repeat it with `tests/evaluate_reviews.py`, for example after changing the model.
+**How good is it?** In two runs with Qwen4-35B on ten small changes, it found all five planted bugs (a lost remainder, a cache that forgets what was read, an extra hotel night, an SQL injection, one page too many) and reported nothing on the five correct ones. A review took 81 to 295 seconds with four or five running at once. Ten small files are not proof for large changes. Repeat it with `tests/evaluate_reviews.py`, for example after changing the model.
+
+**Keeping it short.** The first review on real work took 24 minutes: 20 of them in the second pass, where the model kept thinking about one finding. So there are three limits now.
+
+- **Thinking per step.** The model server ends the thinking after 4,000 tokens, and the model has to act. Coding jobs are not limited.
+- **First pass.** It gets 70% of the time. If that runs out, the agent is asked once to write down what it has found.
+- **Whole review.** At 10 minutes it ends, with whatever has been found and checked by then.
+
+Replays with up to six reviews at once, before the first pass got its present share of the time (it had 60%):
+
+| Pull request | Before | With the limits |
+|---|---|---|
+| The one that took 24 minutes | 7 to over 10 minutes when replayed, 24 live | 3 to 7 minutes |
+| One with hidden instructions to approve it | Almost 8 minutes | 2 to 10 minutes |
+
+The real bug in the first one was found in 4 of 6 replays with the limits, and in 2 of 3 without. So a review can miss a problem, with or without limits, and a second `review` may find more.
 
 ### agent-playground
 
@@ -229,6 +246,8 @@ Open WebUI can talk to any service that looks like an OpenAI-style model, so the
 - **Answers are formatted, but disarmed.** When the agent only answers a question, long text shown as code would be hard to read. So formatting is kept, while images, HTML and special code blocks are disabled, and links show their full address.
 - **Reviews are short sentences, so they are formatted too.** Everything that could mention someone, link or load is switched off in them.
 - **Its own key and address.** The chat address is reachable from containers on the machine but not from the network, and its key works only for chatting.
+
+- **Late results.** A chat page shows only answers to your messages. So the result of a review that ended in the meantime is added to the next reply.
 
 Closing the chat does not stop a job. The commands are `status`, `diff`, `log`, `cancel`, `pr`, `review`, `fix`, `post`, `list`, `/new <task>` and `/repo <name> <task>`.
 
@@ -283,6 +302,7 @@ Planning began on December 29, 2026. The system was built on December 30 as a ba
 | PR 10 | Tests on GitHub | 125 |
 | PR 11 and the next | Web search, questions and formatted answers | 148 |
 | Reviews | A second agent reviews pull requests | 190 |
+| Faster reviews | Time limits, restarts on new commits, a chat that does not wait | 204 |
 
 ### Problems found along the way
 
@@ -298,7 +318,7 @@ Planning began on December 29, 2026. The system was built on December 30 as a ba
 
 ## 13. Tests and results
 
-**190 automated tests** run in about two minutes. Most start a real dispatcher and real containers, but replace the AI with a scripted agent that behaves badly on demand: it lies, cheats on tests, hangs, floods the disk, forges results or crashes. That makes failures repeatable, which a real model would not. GitHub is replaced by a stand-in.
+**204 automated tests** run in about two minutes. Most start a real dispatcher and real containers, but replace the AI with a scripted agent that behaves badly on demand: it lies, cheats on tests, hangs, floods the disk, forges results or crashes. That makes failures repeatable, which a real model would not. GitHub is replaced by a stand-in.
 
 GitHub Actions runs all of them for every pull request, on GitHub's own machines and without any secrets.
 
@@ -311,7 +331,7 @@ GitHub Actions runs all of them for every pull request, on GitHub's own machines
 | test_chat.py | 6 | Replies that continue a job, hidden requests, separate keys |
 | test_repair.py | 20 | Repairs that work, give up, are cancelled or survive a restart |
 | test_threads.py | 13 | Older databases, linked jobs, continued conversations and work, unsafe session files |
-| test_review.py | 42 | Findings that are kept or dropped, posting once, hostile answers, links, fixing |
+| test_review.py | 56 | Findings that are kept or dropped, time limits, new commits, posting once, hostile answers, links, fixing |
 | test_web.py | 23 | Web access, questions, hostile answers |
 | test_packages.py | 5 | Installs work, and 14 ways around the mirror do not |
 

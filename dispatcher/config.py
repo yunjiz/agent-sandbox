@@ -59,6 +59,9 @@ class Config:
     timeout_s: int = 1800
     stuck_s: int = 600
     setup_timeout_s: int = 600
+    review_timeout_s: int = 600
+    review_thinking: int = 4000  # tokens the reviewer may think before each step; 0 means no limit
+    review_poll_s: int = 30      # how often to look for new commits during a review
     max_output_mb: int = 200
     min_free_memory_gb: float = 6
     max_attempts: int = 2
@@ -86,6 +89,10 @@ class Config:
             raise ValueError(f"max_repairs must be a number from 0 to 10, not {self.max_repairs!r}")
         if type(self.max_running) is not int or self.max_running < 1:
             raise ValueError(f"max_running must be a number from 1, not {self.max_running!r}")
+        if type(self.review_timeout_s) is not int or self.review_timeout_s < 10:
+            raise ValueError(f"review_timeout_s must be a number from 10, not {self.review_timeout_s!r}")
+        if type(self.review_thinking) is not int or self.review_thinking < 0:
+            raise ValueError(f"review_thinking must be a number from 0, not {self.review_thinking!r}")
         if not isinstance(self.review_repos, (list, tuple)) or not all(re.fullmatch(NAME, str(r)) for r in self.review_repos):
             raise ValueError('review_repos must be a list like ["owner/name"]')
 

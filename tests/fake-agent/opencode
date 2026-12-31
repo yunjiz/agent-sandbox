@@ -2,7 +2,7 @@
 # The last argument is the task; it selects how this fake agent behaves.
 # A reviewer. What it does depends on what the pull request was asked to do.
 case "${@: -1}" in
-  "# Review this change"*|"# Check these review findings"*|/workspace/*" is missing or is not valid JSON"*)
+  "# Review this change"*|"# Check these review findings"*|"Your time is up"*|/workspace/*" is missing or is not valid JSON"*)
     exec fake-reviewer "$@";;
 esac
 step(){ echo '{"type":"step_finish","part":{"tokens":{"input":100,"output":10,"reasoning":1,"cache":{"read":5}}}}'; }

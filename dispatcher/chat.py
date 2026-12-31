@@ -29,6 +29,7 @@ ASK_REVIEW = re.compile(r"(?:(?:hi|hey|please|now|ok|can|could|would|you|i|want|
 # Not worth starting a job for.
 POLITE = re.compile(r"(ok(ay)?|thanks?|thank you|great|nice|cool|perfect|awesome|lgtm|hi|hello|merged|so much|very much|a lot|it|done|[\s,.!👍🙏])+", re.I)
 KEEPALIVE_S = 15
+RESULT = "Result of review `{}`"  # also how we see that a chat has shown it
 DIFF_LIMIT = 30_000
 
 HELP = """Describe a coding task, or ask a question, and I'll start a job for it. For example:
@@ -89,7 +90,32 @@ class Chat:
         self.c, self.engine, self.store, self.reviews = cfg, engine, engine.store, engine.reviews
 
     async def reply(self, messages):
-        """Yields the answer to a conversation, piece by piece."""
+        """Yields the answer to a conversation, piece by piece.
+
+        A chat page only shows answers to what you send. So a review that has finished in the meantime is added
+        to the next answer, below its first line, which must stay first because it names the job.
+        """
+        current = self._job_in(messages)
+        asked = [text_of(m) for m in messages if m.get("role") == "user"]
+        wanted = bool(asked) and bool(re.fullmatch(r"/?status[.!?]?", asked[-1], re.I))
+        news = self._news(current, messages, wanted) if current else ""
+        async for piece in self._reply(messages):
+            yield piece
+            if news and not wanted:
+                yield f"\n\n{news}\n---\n\n"
+                news = ""
+        if news:
+            yield f"\n---\n{news}"
+
+    def _news(self, job, messages, again):
+        """The result of the newest review, if this chat has not shown it yet or you ask again."""
+        found = self.reviews.latest(job)
+        if not found or not found["finished_at"] or found["status"] == "cancelled" and not again or found["id"] == job["id"]:
+            return ""
+        seen = any(m.get("role") == "assistant" and RESULT.format(found["id"]) in text_of(m) for m in messages)
+        return "" if seen and not again else self._result(found)
+
+    async def _reply(self, messages):
         asked = [m for m in messages if m.get("role") == "user"]
         text = text_of(asked[-1]) if asked else ""
         current = self._job_in(messages)
@@ -185,12 +211,14 @@ class Chat:
 
     async def _status(self, job):
         """Follows a job, and any automatic repairs of it, until it ends."""
-        job_id, shown, last, quiet, noted = job["id"], 0, None, time.monotonic(), False
+        job_id, shown, last, quiet, noted, restarts = job["id"], 0, None, time.monotonic(), False, job["restarts"]
         yield (f"Job `{job_id}` reviewing [{job['pr_repo']}#{job['pr_number']}]({job['pr_url']})" if job["kind"] == "review" else
                f"Job `{job_id}` in **{job['repo']}**" + (f", continuing `{job['parent_id']}`" if job["parent_id"] else "")) + "\n\n"
         while True:
             job = self.store.get(job_id)
             new = ""
+            if job["restarts"] != restarts:
+                restarts, shown, last, noted = job["restarts"], 0, None, False
             if job["start_note"] and not noted:
                 noted = True
                 new += f"- {fence_inline(job['start_note'])}\n"
@@ -212,10 +240,9 @@ class Chat:
                     job_id, shown, last, noted = following["id"], 0, None, False
                     continue
                 yield new + "\n" + self._result(job)
-                if following := self.store.reviewed_by(job):
-                    yield f"\n---\n🔍 A fresh agent is reviewing it, as job `{following['id']}`\n\n"
-                    job_id, shown, last, noted = following["id"], 0, None, False
-                    continue
+                if job["kind"] == "code" and job["pr_url"] and (following := self.reviews.running(job)):
+                    yield (f"\n---\n🔍 A fresh agent is reviewing it, as job `{following['id']}`. You can keep chatting. The result "
+                           "goes on the pull request, and into my next reply here. `status` shows where it is.\n")
                 return
             if new or time.monotonic() - quiet > KEEPALIVE_S:
                 quiet = time.monotonic()
@@ -237,8 +264,9 @@ class Chat:
 
     def _review_result(self, job):
         """What a review found, and what you can do with it."""
+        head = RESULT.format(job["id"]) + "\n\n"
         if job["status"] != "succeeded":
-            return (f"⚠️ **The review did not finish: {job['status'].replace('_', ' ')}.** The pull request is not affected.\n\n"
+            return head + (f"⚠️ **The review did not finish: {job['status'].replace('_', ' ')}.** The pull request is not affected.\n\n"
                     + (fence(clean(job["detail"])) + "\n\n" if job["detail"] else "") + "Send `review` to try again.\n")
         found, coder = job["findings"], self.reviews.coder(job)
         items = found["items"]
@@ -251,7 +279,7 @@ class Chat:
             ["`post` to put this on the pull request"] if not job["review_url"] and not job["pr_error"] else [])
         if choices:
             parts.append(f"Written by an AI, so check it yourself. Send {', or '.join(choices)}.")
-        return "\n\n".join(p for p in parts if p) + "\n"
+        return head + "\n\n".join(p for p in parts if p) + "\n"
 
     def _result(self, job):
         if job["kind"] == "review":
@@ -295,7 +323,7 @@ class Chat:
 
     async def _cancel(self, job):
         job = self.store.latest(job)
-        if job["status"] in FINISHED and (reviewing := self.store.reviewed_by(job)):
+        if job["status"] in FINISHED and (reviewing := self.reviews.running(job)):
             job = reviewing
         if job["status"] in FINISHED:
             yield f"Job `{job['id']}` had already finished: {job['status']}."
