@@ -2,7 +2,6 @@
 import json
 import re
 import signal
-import socket
 import subprocess
 import time
 import urllib.error
@@ -11,6 +10,7 @@ import pytest
 
 from test_chat import request as chat_request
 from test_chat import say
+from test_dispatcher import free_port
 from test_github import files, follow, hub, push  # noqa: F401 (hub is a fixture)
 
 from dispatcher import config, review
@@ -23,9 +23,7 @@ OTHER = "https://github.com/else/where/pull/1"
 @pytest.fixture
 def desk(hub):  # noqa: F811
     """A server with automatic reviews and a chat."""
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        port = s.getsockname()[1]
+    port = free_port()
     restart(hub, 'review = "auto"', f'default_repo = "demo"\n[chat]\nenabled = true\nhost = "127.0.0.1"\nport = {port}\n[limits]\nreview_poll_s = 1\n')
     hub.server.chat_port, hub.server.key = port, (hub.server.folder / "data/chat-key").read_text()
     (hub.fake.web / "else").mkdir()

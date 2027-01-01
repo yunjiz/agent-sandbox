@@ -5,6 +5,7 @@ To test from another folder or with another image, see "Tests" in the README.
 """
 import json
 import os
+import random
 import signal
 import socket
 import subprocess
@@ -27,12 +28,26 @@ def sh(*args, **kw):
     return subprocess.run(args, check=True, capture_output=True, text=True, **kw).stdout
 
 
+def free_port():
+    """A port that stays free until the server starts, also when a test restarts it.
+
+    Not one that the system chooses: those come from the range for outgoing connections (32768 and up on Linux), so any
+    connection on this computer could take it in between.
+    """
+    while True:
+        port = random.randrange(20000, 32000)
+        with socket.socket() as s:
+            try:
+                s.bind(("127.0.0.1", port))
+                return port
+            except OSError:
+                pass
+
+
 class Server:
     def __init__(self, folder, **limits):
         self.folder, self.instance = folder, "test-" + uuid.uuid4().hex[:8]
-        with socket.socket() as s:
-            s.bind(("127.0.0.1", 0))
-            self.port = s.getsockname()[1]
+        self.port = free_port()
         repo = folder / "repo"
         (repo / "tests").mkdir(parents=True)
         (repo / "app.txt").write_text("broken\n")
