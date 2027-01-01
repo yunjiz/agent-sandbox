@@ -201,6 +201,11 @@ def test_hostile_result_files(server):
     assert server.call(f"/jobs/{job['id']}/progress")["steps"] == 0
 
 
+@pytest.mark.parametrize("server,given", [({"coding_thinking": 1234}, "[1234]"), ({"coding_thinking": 0}, "[null]")], indirect=["server"])
+def test_thinking_is_limited_as_set(server, given):
+    assert server.wait(server.submit("thinker"))["summary"] == f"budget {given}"
+
+
 @limits(stuck_s=4)
 def test_stuck(server):
     assert server.wait(server.submit("silent"))["status"] == "stuck"
