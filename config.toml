@@ -45,6 +45,7 @@ model_url = "http://127.0.0.1:8000/v1/models"
 # before checking a result, so an agent cannot pass by editing the tests.
 # tests_path may be a list, with patterns such as "projects/*/tests/**".
 # own_tests = "required" also fails a job if the agent's own new tests fail.
+# ask_first = false makes the agent guess instead of asking you when a request is unclear.
 # setup_command is optional. It installs packages before the agent starts and again
 # before the result is checked, for example "npm ci" or "pip install -r requirements.txt".
 #

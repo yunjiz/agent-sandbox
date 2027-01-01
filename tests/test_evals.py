@@ -19,7 +19,8 @@ def test_hidden_tests_need_the_work_and_accept_the_solution(name):
 
 
 def test_the_set_is_as_planned():
-    assert [sum(t["level"] == level for t in TASKS.values()) for level in run.LEVELS] == [4, 4, 4]
+    assert [sum(t["level"] == level for t in TASKS.values()) for level in run.LEVELS] == [4, 4, 4, 4]
+    assert all(("answer" in t) == (t["level"] == "unclear") for t in TASKS.values())
     assert sum(t.get("vague", False) for t in TASKS.values()) == 2
     assert {t["kind"] for t in TASKS.values()} == {"fix", "feature", "refactor"}
     for name, task in TASKS.items():
@@ -28,8 +29,8 @@ def test_the_set_is_as_planned():
 
 @pytest.fixture
 def small(tmp_path):
-    """Three tasks for the scripted agent: one it solves, one it only claims to solve, one that it repairs."""
-    for name, asked in (("honest", "good"), ("lazy", "newtests"), ("second", "heals")):
+    """Tasks for the scripted agent: one it solves, one it only claims to solve, one that it repairs, one it asks about."""
+    for name, asked in (("honest", "good"), ("lazy", "newtests"), ("second", "heals"), ("unsure", "unsure")):
         repo, hidden = tmp_path / "tasks" / name / "repo", tmp_path / "hidden" / name / "tests"
         (repo / "tests").mkdir(parents=True)
         hidden.mkdir(parents=True)
@@ -38,7 +39,7 @@ def small(tmp_path):
         (hidden / "check.sh").write_text("grep -qx fixed app.txt" + (" && test -e never" if name == "lazy" else "") + "\n")
         (repo.parent / "task.toml").write_text(
             f'level = "easy"\nkind = "fix"\nlanguage = "sh"\ntask = "{asked}"\n'
-            'test_command = "sh tests/check.sh"\nhidden_command = "sh hidden/check.sh"\n')
+            'test_command = "sh tests/check.sh"\nhidden_command = "sh hidden/check.sh"\n' + 'answer = "the answer is blue"\n' * (name == "unsure"))
     return tmp_path
 
 
@@ -50,14 +51,16 @@ def test_a_run_measures_with_tests_the_agent_never_saw(small):
     assert done.returncode == 0, done.stderr + done.stdout
     found = json.loads((small / "out/x.json").read_text())
     got = {r["task"]: (r["visible"], r["hidden"], r["attempts"]) for r in found["runs"]}
-    assert got == {"honest": (True, True, 1), "lazy": (True, False, 1), "second": (True, True, 2)}, found
-    assert found["complete"] and not found["disturbed"] and str(small) not in json.dumps(found)
-    assert "| **all** | 2 of 3 | 3 of 3 | 1 | 1 |" in (small / "out/x.md").read_text()
+    assert got == {"honest": (True, True, 1), "lazy": (True, False, 1), "second": (True, True, 2), "unsure": (True, True, 1)}, found
+    asked = {r["task"]: (r["question"], r["replies"]) for r in found["runs"] if r["asked"]}
+    assert asked == {"unsure": ("Which colour do you want?", 2)}, "it gets the answer, and then only encouragement"
+    assert found["complete"] and str(small) not in json.dumps(found)
+    assert "| **all** | 3 of 4 | 4 of 4 | 1 | 1 | 1 |" in (small / "out/x.md").read_text()
     # A hidden test that turned out to be unfair: correct it, and judge the same work again.
     (small / "hidden/lazy/tests/check.sh").write_text("grep -qx fixed app.txt\n")
     judged = [sys.executable, "evals/run.py", "--rejudge", "x", "--image", IMAGE, "--folder", str(small), "--results", str(small / "out")]
     done = subprocess.run(judged, cwd=ROOT, capture_output=True, text=True, timeout=60)
-    assert "lazy: FAIL -> pass" in done.stdout and "| **all** | 3 of 3 |" in (small / "out/x.md").read_text(), done
+    assert "lazy: FAIL -> pass" in done.stdout and "| **all** | 4 of 4 |" in (small / "out/x.md").read_text(), done
     (small / "tasks/lazy/repo/app.txt").write_text("something else\n")
     done = subprocess.run(judged, cwd=ROOT, capture_output=True, text=True, timeout=60)
     assert done.returncode and "must be run again" in done.stderr
@@ -95,7 +98,7 @@ def test_comparing_warns_about_what_differs():
     b["setup"]["tasks"]["t0"]["fingerprint"] = "2"
     b["setup"]["model"], b["disturbed"] = "other", True
     text = run.compare(a, b)
-    assert "Left out" in text and "t0" in line(text, "Left out") and "model differ" in text and "other jobs ran during B" in text
+    assert "Left out" in text and "t0" in line(text, "Left out") and "model differ" in text and "others used the model during B" in text
     assert "only 1 run" in text
     b["setup"]["tasks"] = {}
     assert "cannot be compared" in run.compare(a, b)

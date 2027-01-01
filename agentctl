@@ -4,7 +4,7 @@ import argparse, getpass, json, os, re, sys, time, tomllib, urllib.error, urllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
-FINISHED = {"succeeded", "tests_failed", "no_changes", "failed", "timed_out", "stuck", "cancelled"}
+FINISHED = {"succeeded", "tests_failed", "no_changes", "needs_input", "failed", "timed_out", "stuck", "cancelled"}
 
 
 def clean(text):
@@ -51,8 +51,10 @@ def show(job):
             print("\n  The reviewer ran out of time, so it may have missed something.")
         print(f"\n  {len(job['findings']['items'])} finding(s); {job['findings']['disproved']} more did not survive the second check")
         print("  posted:", clean(job["review_url"])) if job["review_url"] else print(f"  Not posted. To post it: ./agentctl post {job['id']}")
-    if job["status"] == "no_changes" and job["summary"]:
+    if (job["status"] in ("no_changes", "needs_input") or job["kind"] == "plan") and job["summary"]:
         print("\n" + "\n".join(clean(l) for l in job["summary"].split("\n")))
+    if job["status"] == "needs_input":
+        print(f'\n  To answer: ./agentctl submit "your answer" --follow {job["id"]}')
     if job["pr_url"]:
         print("  pull request:", clean(job["pr_url"]))
     elif job["pr_error"]:
@@ -111,6 +113,7 @@ a = s.add_parser("submit", help="queue a job")
 a.add_argument("words", nargs="+", metavar="[repo] task", help="without a repo, the default one is used")
 a.add_argument("--timeout", type=int, help="seconds"); a.add_argument("--key", help="idempotency key")
 a.add_argument("--follow", metavar="ID", help="continue a finished job, with its conversation and pull request")
+a.add_argument("--plan", action="store_true", help="only write a plan; to have it carried out, --follow that job")
 a.add_argument("--watch", action="store_true", help="follow it until it finishes")
 a = s.add_parser("review", help="review a pull request")
 a.add_argument("target", metavar="ID or LINK"); a.add_argument("--watch", action="store_true", help="wait for the result")
@@ -146,7 +149,7 @@ if args.cmd == "submit":
         sys.exit("put the task in quotes: ./agentctl submit [repo] \"task\"")
     *repo, task = args.words
     job = call("/jobs", {"repo": repo[0] if repo else None, "task": task, "timeout_s": args.timeout, "idempotency_key": args.key,
-                        "parent_id": args.follow})
+                        "parent_id": args.follow, "plan": args.plan})
     print("job", job["id"], job["status"], "in", job["repo"])
     sys.exit(watch(job["id"]) if args.watch else 0)
 elif args.cmd == "watch":

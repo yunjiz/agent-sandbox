@@ -2,6 +2,8 @@
 
 2026-12-31 20:11, RadixArk/Qwen4-35B-A3B-NVFP4, 4 jobs at once, up to 3 runs per task.
 
+**Others used the model at the same time. So jobs took longer, and more of them ran out of time.**
+
 | Group | Hidden tests pass | Our check passes | Passes ours, fails hidden | Repaired | Asked | Time | Output tokens | Tool calls |
 |---|---|---|---|---|---|---|---|---|
 | easy | 11 of 12 | 12 of 12 | 1 | 0 | 0 | 152 s | 8,027 | 12 |
@@ -20,4 +22,4 @@
 | one-formatter (medium) | 3 of 3 | 3 of 3 | 0 | 0 | 0 | 210 s | 10,802 | 15 |
 | search (medium, vague) | 3 of 3 | 3 of 3 | 0 | 0 | 0 | 127 s | 6,839 | 13 |
 
-Time, tokens and tool calls are medians per request, repairs included. Time is the agent's own, without waiting and checks.
+Time, tokens and tool calls are medians per request, repairs and answered questions included. Time is the agent's own, without waiting and checks.

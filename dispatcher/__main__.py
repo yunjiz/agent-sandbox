@@ -25,6 +25,7 @@ class NewJob(BaseModel):
     timeout_s: int | None = Field(None, ge=10)
     idempotency_key: str | None = Field(None, min_length=1, max_length=200)
     parent_id: str | None = None
+    plan: bool = False  # only write a plan
 
 
 class NewReview(BaseModel):
@@ -95,7 +96,7 @@ def create_app(cfg):
     @app.get("/repos")
     async def repos():
         return {n: {"default": n == cfg.default_repo, "test_command": r.test_command, "tests_path": r.tests_path,
-                    "github": r.github, "internet": r.internet, "allowed_sites": r.allowed_sites, "review": r.review} for n, r in cfg.repos.items()}
+                    "github": r.github, "internet": r.internet, "allowed_sites": r.allowed_sites, "review": r.review, "ask_first": r.ask_first} for n, r in cfg.repos.items()}
 
     @app.get("/stats")
     async def stats():
@@ -117,7 +118,8 @@ def create_app(cfg):
                 raise HTTPException(409, f"job {busy['id']} has not finished yet")
         timeout = min(new.timeout_s or cfg.timeout_s, cfg.timeout_s)
         try:
-            job, created = state["engine"].submit(repo, new.task, timeout, new.idempotency_key, new.parent_id)
+            job, created = state["engine"].submit(repo, new.task, timeout, new.idempotency_key, new.parent_id,
+                                                    "plan" if new.plan else "code")
         except Conflict as e:
             raise HTTPException(409, str(e))
         if not created:

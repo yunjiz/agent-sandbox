@@ -11,6 +11,8 @@ COPY opencode /usr/local/bin/opencode
 COPY opencode.jsonc /home/node/.config/opencode/opencode.jsonc
 COPY instructions.md /usr/local/share/agent-instructions.md
 COPY web.md /usr/local/share/agent-web.md
+COPY ask.md /usr/local/share/agent-ask.md
+COPY plan.md /usr/local/share/agent-plan.md
 COPY review.md /usr/local/share/agent-review.md
 COPY review-check.md /usr/local/share/agent-review-check.md
 COPY run-task.sh /usr/local/bin/run-task

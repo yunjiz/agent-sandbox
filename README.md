@@ -33,6 +33,11 @@ newest version and restarts the dispatcher. `./agentctl pause` and `resume` do o
 To ask for changes to a finished job, continue it: `./agentctl submit --follow ID "Also add a --json option"`.
 The agent keeps the conversation and its earlier work, including work that failed its tests or was cut off.
 
+If something important is unclear, the agent asks instead of guessing, and the job ends as `needs_input`. Your reply continues it,
+also days later. In a chat, answer with a number such as `2`, in your own words, or with `go` to let the agent decide.
+For larger work, `/plan <task>` (or `submit --plan`) gives you a plan first. Reply to change it, and send `go` to have it built.
+`ask_first = false` turns the questions off for a repo.
+
 If the tests fail, the agent gets their output and tries again, up to `max_repairs` times per request
 (2 by default, 0 turns this off). Each try is a job of its own, and only a result that passes becomes a
 pull request. `cancel` stops the whole request.
@@ -183,12 +188,14 @@ The check never gets this access, so tests that need a live website will fail th
 | `image/run-task.sh` | What happens inside a sandbox |
 | `image/run-review.sh` | The same for a review: find problems, then try to disprove them |
 | `image/instructions.md` | What every agent is told about how its work is checked |
+| `image/ask.md`, `image/plan.md` | When to ask you something, and how to write a plan |
 
 ## How a job ends
 | Status | Meaning |
 |---|---|
 | `succeeded` | The original tests pass on the agent's changes, or the agent changed existing tests and its versions pass (you are told) |
 | `tests_failed` | It made changes, but the tests fail |
+| `needs_input` | The agent asked you something. Reply, and it goes on |
 | `no_changes` | It finished without changing anything, for example because it answered a question |
 | `failed` | Crash, out of memory, too much output, or a lost sandbox |
 | `timed_out` / `stuck` | Used all its time / showed no activity |
@@ -267,7 +274,7 @@ TEST_IMAGE=agent-sandbox:mine .venv/bin/pytest -n 4 tests/test_internet.py tests
 ```
 
 ### How good is it?
-`evals/` holds 12 tasks with tests that the agent never sees. Run them before and after a change of the model, the
+`evals/` holds 16 tasks with tests that the agent never sees. Run them before and after a change of the model, the
 instructions or the limits, and compare: see [evals/README.md](evals/README.md).
 
 ## License

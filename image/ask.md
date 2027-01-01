@@ -1,0 +1,2 @@
+- If the request leaves something open that decides what to build, and guessing wrong would waste the work, ask with the question tool before you change any files. Look in the repo first, because the answer may be there. Ask at most 4 questions, all at once, each with the answers that you would suggest. Your work stops there, and the reply arrives as the next request.
+- Do not ask about details that you can sensibly choose yourself. Choose, and mention it in your last message.

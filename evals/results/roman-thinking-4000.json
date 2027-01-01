@@ -33,7 +33,7 @@
    }
   }
  },
- "disturbed": false,
+ "disturbed": true,
  "complete": true,
  "runs": [
   {
@@ -240,5 +240,6 @@
    "hidden_output": "",
    "patch": "diff --git a/roman.py b/roman.py\nindex c614bdb..58f78d4 100644\n--- a/roman.py\n+++ b/roman.py\n@@ -1,7 +1,15 @@\n \"\"\"Roman numerals from 1 to 3999.\"\"\"\n+import re\n+\n PARTS = [(1000, \"M\"), (900, \"CM\"), (500, \"D\"), (400, \"CD\"), (100, \"C\"), (90, \"XC\"),\n          (50, \"L\"), (40, \"XL\"), (10, \"X\"), (9, \"IX\"), (5, \"V\"), (4, \"IV\"), (1, \"I\")]\n \n+# A canonical Roman numeral from I (1) to MMMCMXCIX (3999): up to three M's,\n+# then a hundreds group, a tens group, and a units group. Nothing else matches.\n+ROMAN_RE = re.compile(r\"^M{0,3}(CM|CD|D?C{0,3})(XC|XL|L?X{0,3})(IX|IV|V?I{0,3})$\")\n+\n+VALUES = {letters: value for value, letters in PARTS}\n+\n \n def to_roman(n):\n     if type(n) is not int or not 1 <= n <= 3999:\n@@ -14,5 +22,19 @@ def to_roman(n):\n \n \n def from_roman(text):\n-    values = {letters: value for value, letters in PARTS if len(letters) == 1}\n-    return sum(values[letter] for letter in text)\n+    # The regex alone would accept the empty string (every group is optional),\n+    # so require at least one character as well.\n+    if not isinstance(text, str) or not text or not ROMAN_RE.fullmatch(text):\n+        raise ValueError(f\"not a Roman numeral from I to MMMCMXCIX: {text!r}\")\n+    total = 0\n+    i = 0\n+    while i < len(text):\n+        # Check two-letter subtractive pairs (CM, CD, XC, XL, IX, IV) first.\n+        pair = text[i:i + 2]\n+        if pair in VALUES:\n+            total += VALUES[pair]\n+            i += 2\n+        else:\n+            total += VALUES[text[i]]\n+            i += 1\n+    return total\ndiff --git a/tests/test_roman.py b/tests/test_roman.py\nindex 75cdaa9..04da847 100644\n--- a/tests/test_roman.py\n+++ b/tests/test_roman.py\n@@ -14,3 +14,9 @@ def test_reading():\n def test_only_small_numbers():\n     with pytest.raises(ValueError):\n         to_roman(4000)\n+\n+\n+def test_reading_rejects_invalid():\n+    for bad in (\"\", \"IIII\", \"IC\", \"VV\", \"IL\", \"XXXX\", \"MMMM\", \"iii\", \"VX\"):\n+        with pytest.raises(ValueError):\n+            from_roman(bad)\n"
   }
- ]
+ ],
+ "others_share": null
 }

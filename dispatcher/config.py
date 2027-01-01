@@ -22,6 +22,7 @@ class Repo:
     internet: str = "packages"
     allowed_sites: tuple[str, ...] = ()
     review: str = "auto"
+    ask_first: bool = True  # whether the agent may ask you something instead of guessing
 
     def __post_init__(self):
         paths = [self.tests_path] if isinstance(self.tests_path, str) else self.tests_path
@@ -36,6 +37,8 @@ class Repo:
             raise ValueError(f"'{self.branch}' is not a branch name")
         if self.review not in ("auto", "manual", "off"):
             raise ValueError(f"review must be auto, manual or off, not '{self.review}'")
+        if type(self.ask_first) is not bool:
+            raise ValueError(f"ask_first must be true or false, not {self.ask_first!r}")
         if self.internet not in LEVELS:
             raise ValueError(f"internet must be one of {', '.join(LEVELS)}, not '{self.internet}'")
         if bool(self.allowed_sites) != (self.internet == "allowlist"):

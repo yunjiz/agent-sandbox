@@ -81,6 +81,7 @@ The dispatcher is a normal process on the host, not a container. It has to start
 |---|---|
 | `succeeded` | The original tests pass on the agent's version, and so do its own tests where those are required. Or the originals fail, but the agent changed existing tests and its versions pass. |
 | `tests_failed` | It made changes, but the tests fail. |
+| `needs_input` | The agent asked something and waits for your reply. Not counted in the success rate. |
 | `no_changes` | It finished without changing anything, for example because it answered a question. Not counted in the success rate. |
 | `failed` | Crash, out of memory, too much output, failed package setup, or a sandbox lost twice, not counting reboots. |
 | `timed_out` | It used all its time (30 minutes by default). |
@@ -221,7 +222,7 @@ Another trial had five small changes to existing tests, each reviewed twice. All
 
 **Keeping it short.** The first review on real work took 24 minutes: 20 of them in the second pass, where the model kept thinking about one finding. So there are three limits now.
 
-- **Thinking per step.** The model server ends the thinking after 4,000 tokens, and the model has to act. Coding jobs have the same limit, `coding_thinking`: without it, 7 of 12 hard evaluation jobs delivered nothing, and with it 2 of 12. The number of fully correct results stayed at 4.
+- **Thinking per step.** The model server ends the thinking after 4,000 tokens, and the model has to act. Coding jobs have the same limit, `coding_thinking`: without it, 7 of 12 hard evaluation jobs delivered nothing, and with it 2 of 12. The number of fully correct results stayed at 4. The model was shared with another computer during both measurements, so they need repeating.
 - **First pass.** It gets 70% of the time. If that runs out, the agent is asked once to write down what it has found.
 - **Whole review.** At 10 minutes it ends, with whatever has been found and checked by then.
 
@@ -253,7 +254,18 @@ Open WebUI can talk to any service that looks like an OpenAI-style model, so the
 
 - **Late results.** A chat page shows only answers to your messages. So the result of a review that ended in the meantime is added to the next reply.
 
-Closing the chat does not stop a job. The commands are `status`, `diff`, `log`, `cancel`, `pr`, `review`, `fix`, `post`, `list`, `/new <task>` and `/repo <name> <task>`.
+Closing the chat does not stop a job. The commands are `status`, `diff`, `log`, `cancel`, `pr`, `review`, `fix`, `post`, `list`, `/plan <task>`, `/new <task>` and `/repo <name> <task>`.
+
+### Asking first, and plans
+
+The model often wants to ask something. OpenCode has a tool for that, but without a person at the keyboard it cancels the question and tells the model to guess. So `run-task.sh` watches for the question and stops the agent there. The job ends as `needs_input`, the chat shows the question with its options, and the reply starts a follow-up that continues the same conversation.
+
+- **It works with Qwen4.** In four unclear evaluation tasks it asked in 10 of 12 runs, and those 10 came out right. Guessing got 1 of 12 right. In 16 runs of clear tasks it never asked.
+- **Nothing waits.** The sandbox is gone while you think, so a question takes no memory and survives a restart.
+- **Earlier changes are kept** if the agent had already begun, and are checked with the rest later.
+- **Repairs never ask.** They run by themselves, so the tool is switched off there, as it is with `ask_first = false`.
+- **Questions are untrusted text.** Their number and length are limited, and images, HTML and links are disarmed as in answers.
+- **Plans.** `/plan` runs OpenCode's plan agent. Whatever it leaves in its files is thrown away by the dispatcher, not only by the sandbox. `go` starts a normal coding job in the same conversation. That job names its mode, because in the first real test the model still believed that it could only plan.
 
 ### Questions and web research
 
@@ -327,6 +339,7 @@ Planning began on December 29, 2026. The system was built on December 30 as a ba
 | Shutdowns | Checkpoints, pausing, `update.sh`, secret scan, daily copies | 251 |
 | Evaluation set | 12 tasks with hidden tests, a baseline, comparing | 267 |
 | Thinking limit | At most 4,000 tokens of thinking per step in coding jobs, measured | 269 |
+| Asking first | Questions to the user, `/plan`, unclear evaluation tasks | 288 |
 
 ### Problems found along the way
 
@@ -342,7 +355,7 @@ Planning began on December 29, 2026. The system was built on December 30 as a ba
 
 ## 13. Tests and results
 
-**269 automated tests** run in about two minutes. Most start a real dispatcher and real containers, but replace the AI with a scripted agent that behaves badly on demand: it lies, cheats on tests, hangs, floods the disk, forges results or crashes. That makes failures repeatable, which a real model would not. GitHub is replaced by a stand-in.
+**288 automated tests** run in about two minutes. Most start a real dispatcher and real containers, but replace the AI with a scripted agent that behaves badly on demand: it lies, cheats on tests, hangs, floods the disk, forges results or crashes. That makes failures repeatable, which a real model would not. GitHub is replaced by a stand-in.
 
 GitHub Actions runs all of them for every pull request, on GitHub's own machines and without any secrets.
 
@@ -357,13 +370,14 @@ GitHub Actions runs all of them for every pull request, on GitHub's own machines
 | test_threads.py | 13 | Older databases, linked jobs, continued conversations and work, unsafe session files |
 | test_review.py | 58 | Findings that are kept or dropped, time limits, new commits, posting once, hostile answers, links, fixing |
 | test_shutdown.py | 36 | Reboots in every stage, fake checkpoints, pausing, updating, secrets, copies of the queue |
-| test_evals.py | 16 | Hidden tests that need the work and accept a solution, measuring, comparing |
+| test_ask.py | 15 | Questions, replies, plans, hostile questions |
+| test_evals.py | 20 | Hidden tests that need the work and accept a solution, measuring, comparing |
 | test_web.py | 23 | Web access, questions, hostile answers |
 | test_packages.py | 5 | Installs work, and 14 ways around the mirror do not |
 
 ### The evaluation set
 
-`evals/` holds 12 tasks with tests that the agent never sees, so a change of the model or of a prompt can be measured. In the first baseline, Qwen4 solved all 24 runs of easy and medium tasks and 4 of 12 runs of hard ones. Seven of the eight failures were not wrong code: the model thought until its time was over. See [evals/README.md](../evals/README.md).
+`evals/` holds 16 tasks with tests that the agent never sees, so a change of the model or of a prompt can be measured. In the first baseline, Qwen4 solved all 24 runs of easy and medium tasks and 4 of 12 runs of hard ones. Seven of the eight failures were not wrong code: the model thought until its time was over. Another computer was using the model at the same time, though, so some of that time was not the model's own. See [evals/README.md](../evals/README.md).
 
 ### Real jobs with Qwen4
 

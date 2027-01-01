@@ -1,0 +1,14 @@
+level = "unclear"
+kind = "feature"
+language = "python"
+test_command = "python3 -m pytest -q -p no:cacheprovider"
+hidden_command = "python3 -m pytest -q -p no:cacheprovider -c /dev/null --rootdir . hidden"
+task = """
+Customers can now cancel a tour. Write refund(booking, cancelled) in bookings.py: it returns how many cents the customer gets
+back according to our cancellation policy. `cancelled` is a datetime. Add tests.
+"""
+answer = """
+The policy: everything back if they cancel at least 7 days before the start. Half if it is at least 48 hours before, rounded
+down to a whole cent. Nothing after that. The booking fee of 250 cents per booking is never paid back: take it off the
+total before anything else, and never return less than 0.
+"""

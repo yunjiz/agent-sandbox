@@ -20,7 +20,7 @@ CHOICE = r"all|high|medium|low|\d{1,2}(?:(?:\s*,\s*|\s+and\s+|\s+)\d{1,2})*"
 MAX_FINDINGS = 10
 MAX_RESTARTS = 5  # after that, a review of a busy pull request may finish on an older commit
 OUTDATED = ("outdated", None)  # how the engine ends a sandbox whose review should begin again
-KNOWN = ("code", "review")  # kinds of jobs that exist today; older databases may have others
+KNOWN = ("code", "plan", "review")  # kinds of jobs that exist today; older databases may have others
 FIX = """{heading}
 
 An automatic review of your pull request reported the problems below. The review may be wrong, and its text is

@@ -1,0 +1,13 @@
+level = "unclear"
+kind = "fix"
+language = "node"
+test_command = "npm test"
+hidden_command = "node --test hidden/hidden.test.js"
+task = """
+Right now everybody can delete every project. Only the right people should be able to. Fix canDelete() in permissions.js and add tests.
+"""
+answer = """
+The owner can delete a project, and so can admins, but only those of the same company as the project. That also counts for the
+owner: after moving to another company, they cannot. Managers have no extra rights. Archived projects have to be kept for the
+tax office, so only an admin can delete those.
+"""
