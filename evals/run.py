@@ -247,7 +247,7 @@ def run(args, tasks):
         sys.exit(f"{target} exists already. Choose another --name, or add --replace")
     if others := other_jobs("eval-none"):
         sys.exit(f"other jobs are running and would distort the times: {', '.join(others)}")
-    limits = {**tomllib.loads((ROOT / "config.toml").read_text())["limits"], "max_running": args.parallel}
+    limits = {**tomllib.loads((ROOT / "config.toml").read_text())["limits"], **dict(args.set), "max_running": args.parallel}
     found = {"setup": describe_setup(args, tasks, limits), "disturbed": False, "complete": False, "runs": []}
     args.results.mkdir(parents=True, exist_ok=True)
     signal.signal(signal.SIGTERM, lambda *_: sys.exit("stopped"))
@@ -380,6 +380,14 @@ def compare(a, b):
     return "\n".join(lines) + "\n"
 
 
+def setting(text):
+    key, _, value = text.partition("=")
+    try:
+        return key, json.loads(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"not like max_repairs=1: {text}") from None
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--check", action="store_true", help="prove that the hidden tests work, without a model")
@@ -389,6 +397,7 @@ def main():
     p.add_argument("--tasks", nargs="+", default=(), help="only these")
     p.add_argument("--repeat", type=int, default=3)
     p.add_argument("--parallel", type=int, default=4, help="jobs at once; compare only results with the same number")
+    p.add_argument("--set", nargs="+", type=setting, default=(), metavar="KEY=NUMBER", help="try other [limits], such as coding_thinking=4000")
     p.add_argument("--image", default="agent-sandbox:latest")
     p.add_argument("--replace", action="store_true", help="overwrite results of the same name")
     p.add_argument("--folder", type=Path, default=HERE, help="where tasks/ and hidden/ are")

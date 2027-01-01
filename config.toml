@@ -17,6 +17,7 @@ cpus = 4
 timeout_s = 1800            # default agent time; a job may ask for less
 setup_timeout_s = 600       # time for a repo's setup_command, on top of the above
 review_timeout_s = 600      # time for a whole review, setup included
+coding_thinking = 4000      # tokens the coding agent may think before each step; 0 for no limit
 review_thinking = 4000      # tokens the reviewer may think before each step; 0 for no limit
 checkpoint_s = 120          # save an agent's work this often, in case its sandbox is cut off; 0 for never
 stuck_s = 600               # stop a job that shows no activity for this long

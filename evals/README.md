@@ -68,6 +68,23 @@ a larger `--repeat`. With 3 runs per task only clear changes show. Compare runs 
 One hidden test for `search` turned out to expect something that the request does not say. It was removed after the run, and the
 saved results were judged again, which turned two failures into passes.
 
+## The first experiment: less thinking per step
+`coding_thinking` ends each stretch of thinking after that many tokens. The hard tasks, 12 runs each:
+
+| Limit | Finished | All hidden tests pass | Delivered nothing |
+|---|---|---|---|
+| none | 5 | 4 | 7 |
+| **4,000 tokens** | 10 | 4 | 2 |
+| 8,000 tokens | 7 | 5 | 5 |
+
+- **More work arrives, but not more perfect work.** With 4,000, the 6 wrong results failed only 1 to 3 hidden tests each. They
+  passed our own check though, so more pull requests look finished and contain a small mistake. Read them, and the review.
+- **How sure is it?** That more jobs finish could be chance in 7% of cases. Between 4 and 5 correct results there is no telling.
+- **Easy and medium tasks:** 23 of 24 pass with 4,000, and 24 of 24 without. The failure was `roman`, so that ran 12 more times
+  each way: 11 of 12 and 12 of 12. The new failure wrote 3,707 tokens in all, so the limit cannot have caused it.
+
+The default is therefore 4,000. To try another value yourself: `--set coding_thinking=8000`.
+
 ## Adding a task
 Add the two folders, run `--check`, and test only what the request or the repo says. If a hidden test expects something
 that is written nowhere, it measures luck. A changed task gets a new fingerprint and is left out of comparisons with older runs.

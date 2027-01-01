@@ -38,10 +38,12 @@ if [ "${MODE:-code}" = code ]; then
     printf '\nFor the user it is now %s. The clock in this sandbox uses UTC.\n' "${NOW:-the same time}"
   } >~/.config/opencode/AGENTS.md
 fi
-if [ "${SEARCH:-}" != 1 ]; then  # do not offer a tool that cannot work
-  settings=~/.config/opencode/opencode.jsonc
-  jq '.websearch = false' $settings >/tmp/settings && cp /tmp/settings $settings
-fi
+# Do not offer a search that cannot work. And the model server ends each stretch of thinking at THINKING tokens, after
+# which the model has to act: otherwise it can spend all of its time on one thought.
+settings=~/.config/opencode/opencode.jsonc
+jq --argjson thinking "${THINKING:-0}" --arg search "${SEARCH:-}" 'if $search != "1" then .websearch = false else . end
+  | if $thinking > 0 then .providers[].models[].body.thinking_token_budget = $thinking else . end' $settings >/tmp/settings &&
+  cp /tmp/settings $settings
 
 options=() session="" resumed=false
 [ "${MODE:-code}" = plan ] && options+=(--agent plan)

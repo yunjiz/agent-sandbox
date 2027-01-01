@@ -397,8 +397,9 @@ class Engine:
                 extra += ["-e", f"NOTE={job['task'][:2000]}"]
         else:
             await self._prepare_code(job, repo, folder)
+            extra = ["-e", f"THINKING={self.c.coding_thinking}"]
             if repo.internet != "packages":
-                extra = self._open_internet(job["id"], repo)
+                extra += self._open_internet(job["id"], repo)
             if repo.internet == "full" or SEARCH_SITE in repo.allowed_sites:
                 extra += ["-e", "SEARCH=1"]
         code, out = await self._docker(
