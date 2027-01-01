@@ -1,7 +1,6 @@
 """The chat connection, used the way Open WebUI uses it."""
 import json
 import re
-import socket
 import time
 import urllib.error
 import urllib.request
@@ -9,14 +8,12 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
-from test_dispatcher import Server
+from test_dispatcher import Server, free_port
 
 
 @pytest.fixture
 def server(tmp_path):
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        port = s.getsockname()[1]
+    port = free_port()
     (tmp_path / "config.local.toml").write_text(
         f'default_repo = "demo"\n[chat]\nenabled = true\nhost = "127.0.0.1"\nport = {port}\n')
     s = Server(tmp_path)

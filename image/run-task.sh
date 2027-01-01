@@ -11,7 +11,7 @@ set -uo pipefail
 git config --global user.name  "sandbox-agent"
 git config --global user.email "agent@sandbox.invalid"
 # Never commit downloaded packages, even if the repo forgot to ignore them.
-printf 'node_modules/\n.venv/\n__pycache__/\n' >~/.gitignore-sandbox
+printf 'node_modules/\n.venv/\n__pycache__/\ntarget/\n.gradle/\n' >~/.gitignore-sandbox
 git config --global core.excludesFile ~/.gitignore-sandbox
 git clone -q /in/repo.bundle /workspace/repo || exit 90
 cd /workspace/repo || exit 90

@@ -115,7 +115,7 @@ The model used about 96 of the machine's 121 GB when this was written, with 80% 
 
 Sandboxes sit on internal Docker networks with no route to the internet or the host. Each proxy opens one narrow path. The two sandbox types use different networks, so the check can never reach the model or a website.
 
-| From | Model | npm and PyPI | Websites | Home network and host |
+| From | Model | Packages | Websites | Home network and host |
 |---|---|---|---|---|
 | Agent sandbox, `packages` (default) | Yes | Download only | No | No |
 | Agent sandbox, `allowlist` | Yes | Download only | Listed sites | No |
@@ -129,7 +129,13 @@ nginx forwards `/v1/` to vLLM and refuses everything else, such as the metrics a
 
 ### Package proxy
 
-nginx acts as a read-only mirror of npm and PyPI. It accepts only GET and HEAD, and drops request bodies, query strings, cookies and credentials. An ordinary proxy could not do this, because it cannot see inside HTTPS: an agent could publish your code as a package using someone else's account. The mirror also caches downloads, and npm skips releases under three days old, since hijacked packages are often caught by then.
+nginx acts as a read-only mirror of npm, PyPI, Maven Central, Gradle's plugin site, Go's module mirror and crates.io. It accepts only GET and HEAD, and drops request bodies, query strings, cookies and credentials. An ordinary proxy could not do this, because it cannot see inside HTTPS: an agent could publish your code as a package using someone else's account. The mirror also caches downloads, and npm skips releases under three days old, since hijacked packages are often caught by then.
+
+**Go needed special care.** A Go module is named after a web address, and Google's mirror visits that address if it does not know the module. An agent could hide code in such a name and have Google deliver it. So the mirror asks Google only for modules that it has already, and Go's checksum server, which has the same problem, is blocked. The price: a brand-new module cannot be used, and a first download is not compared with the public checksum list.
+
+### Languages
+
+The image contains Python, Node, Go, Rust, Java, C and C++, copied from their official images. An agent could install others itself in a repo with internet access, but that would not help: the check runs in a new sandbox from the same image, without them.
 
 ### Internet proxy
 
@@ -237,7 +243,7 @@ The real bug in the first one was found in 4 of 6 replays with the limits, and i
 
 ### agent-playground
 
-Jobs that name no repo go to a shared repo in which every project has its own folder, `projects/<name>/`. Its `AGENTS.md` tells agents the rules, and `check.sh` installs and tests only the projects a job changed. The script counts as a test file, so an agent cannot loosen it.
+Jobs that name no repo go to a shared repo in which every project has its own folder, `projects/<name>/`. Its `AGENTS.md` tells agents the rules, and `check.sh` installs and tests only the projects a job changed, in any of the installed languages. It fails a project whose tests never ran, since most build tools call that a success. The script counts as a test file, so an agent cannot loosen it.
 
 **Repos with GitHub Actions secrets need care.** The branch lives in your own repo, so workflows started by it run the agent's code with those secrets.
 
@@ -340,6 +346,7 @@ Planning began on December 29, 2026. The system was built on December 30 as a ba
 | Evaluation set | 12 tasks with hidden tests, a baseline, comparing | 267 |
 | Thinking limit | At most 4,000 tokens of thinking per step in coding jobs, measured | 269 |
 | Asking first | Questions to the user, `/plan`, unclear evaluation tasks | 288 |
+| Languages | Go, Rust, Java, C and C++, with their package sites | 294 |
 
 ### Problems found along the way
 
@@ -355,7 +362,7 @@ Planning began on December 29, 2026. The system was built on December 30 as a ba
 
 ## 13. Tests and results
 
-**288 automated tests** run in about two minutes. Most start a real dispatcher and real containers, but replace the AI with a scripted agent that behaves badly on demand: it lies, cheats on tests, hangs, floods the disk, forges results or crashes. That makes failures repeatable, which a real model would not. GitHub is replaced by a stand-in.
+**294 automated tests** run in about two minutes. Most start a real dispatcher and real containers, but replace the AI with a scripted agent that behaves badly on demand: it lies, cheats on tests, hangs, floods the disk, forges results or crashes. That makes failures repeatable, which a real model would not. GitHub is replaced by a stand-in.
 
 GitHub Actions runs all of them for every pull request, on GitHub's own machines and without any secrets.
 
@@ -373,7 +380,7 @@ GitHub Actions runs all of them for every pull request, on GitHub's own machines
 | test_ask.py | 15 | Questions, replies, plans, hostile questions |
 | test_evals.py | 20 | Hidden tests that need the work and accept a solution, measuring, comparing |
 | test_web.py | 23 | Web access, questions, hostile answers |
-| test_packages.py | 5 | Installs work, and 14 ways around the mirror do not |
+| test_packages.py | 11 | Installs work in every language, and 19 ways around the mirrors do not |
 
 ### The evaluation set
 

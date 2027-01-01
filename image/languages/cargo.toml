@@ -1,0 +1,5 @@
+# Cargo gets everything from our read-only mirror, see proxy/packages.conf.
+[source.crates-io]
+replace-with = "mirror"
+[source.mirror]
+registry = "sparse+http://crates/"

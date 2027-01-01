@@ -6,7 +6,7 @@ disposable container, and its result is re-tested before it counts as a success.
 
 ```
 agentctl / Open WebUI -> dispatcher -> SQLite queue -> sandbox (OpenCode) -> model proxy -> vLLM
-                      |                                         '-> package proxy -> npm, PyPI
+                      |                                         '-> package proxy -> npm, PyPI, ...
                       |                                         '-> internet proxy -> websites (optional)
                       '-> clean sandbox, packages only: original tests -> verdict -> GitHub pull request (optional)
 ```
@@ -165,12 +165,15 @@ Set `internet` for a repo in `config.toml`. `agentctl sites ID` lists the sites 
 
 | Level | The agent can reach | Use for |
 |---|---|---|
-| `"packages"` (default) | Downloads from npm and PyPI | Private code |
+| `"packages"` (default) | Packages from npm, PyPI, Maven, Go and crates.io | Private code |
 | `"allowlist"` | Also the sites in `allowed_sites`, e.g. `["github.com", "*.github.com"]` | Specific downloads or docs |
 | `"full"` | Web search and any public website | Code that is already public |
 
 A site that accepts uploads, such as GitHub, can be used to leak code even from an allowlist. A web page can also
 contain text that tricks the agent into doing that, so do not paste secrets into a chat that can reach the web.
+Python, Node, Go, Rust, Java (Maven and Gradle), C and C++ are installed in the sandbox. Others are not, and an agent that installs
+one itself gains nothing: the check runs in a new sandbox that does not have it.
+
 The check never gets this access, so tests that need a live website will fail there.
 
 ## Code, in reading order
@@ -182,7 +185,8 @@ The check never gets this access, so tests that need a live website will fail th
 | `dispatcher/__main__.py` | The HTTP API |
 | `dispatcher/review.py` | Reviews: which findings to keep, how to show, post and fix them |
 | `dispatcher/github.py` | Fetches code and opens pull requests; the only user of the GitHub token |
-| `proxy/packages.conf` | Read-only npm and PyPI mirrors |
+| `proxy/packages.conf` | Read-only mirrors of npm, PyPI, Maven, Go and crates.io |
+| `image/languages/` | Settings that make Maven, Gradle and Cargo use those mirrors |
 | `proxy/internet.py` | Optional access to websites, per job |
 | `dispatcher/chat.py` | Makes jobs available as a chat model |
 | `image/run-task.sh` | What happens inside a sandbox |
@@ -206,7 +210,8 @@ The check never gets this access, so tests that need a live website will fail th
   sandbox has no general internet by default, no host access, no secrets, and limits on memory, CPU and processes.
 - **The dispatcher decides success, not the agent.** The original tests run in a second container,
   and so do the agent's versions if it changed any. The names of changed tests come from the dispatcher's own diff. Code under test could still fool its own tests, so review the diff.
-- **Package mirrors, not an internet proxy.** Sandboxes can only download from npm and PyPI.
+- **Package mirrors, not an internet proxy.** Sandboxes can only download from npm, PyPI, Maven Central,
+  Gradle's plugin site, Go's mirror and crates.io.
   Uploads, query strings and credentials are dropped, so a tricked agent has little way to
   leak code. npm also skips releases under 3 days old, as hijacked packages are often caught by then.
 - **Internet access belongs to one job.** Each job gets its own password for the proxy, which
@@ -245,9 +250,11 @@ The check never gets this access, so tests that need a live website will fail th
 - **SQLite, not Redis:** one machine and two jobs at a time do not need another server.
 
 ## Known limits
-- A `setup_command` must work with only npm and PyPI, because the check repeats it. Packages that
+- A `setup_command` must work with only the package mirrors, because the check repeats it. Packages that
   fetch files from elsewhere (GitHub, browser downloads, apt) fail, as do lockfiles with direct file links, such as those from uv or Yarn 1.
-- Package names an agent requests are visible to npm and PyPI. pip has no minimum release age.
+- Package names an agent requests are visible to the package sites. Only npm has a minimum release age.
+- Go modules that Google's mirror does not know yet cannot be used, see `proxy/packages.conf`. Maven and Gradle wrappers
+  (`mvnw`, `gradlew`) do not work, because they download Maven or Gradle again.
 - The internet proxy only sees site names, not what is sent over HTTPS. Programs that ignore
   proxy settings cannot connect, and only ports 80 and 443 work (so git needs `https://`).
 - A job's disk use is only partly limited, and containers share the host's kernel.

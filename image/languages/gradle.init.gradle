@@ -1,0 +1,19 @@
+// Gradle gets everything from our read-only mirrors, whatever a build asks for. See proxy/packages.conf.
+def mirrored = { repos ->
+  repos.withType(MavenArtifactRepository).configureEach { repo ->
+    if (repo.url.scheme == 'file') return
+    repo.url = repo.url.host == 'plugins.gradle.org' ? 'http://maven/m2/' : 'http://maven/maven2/'
+    repo.allowInsecureProtocol = true
+  }
+}
+beforeSettings { settings ->
+  settings.pluginManagement.repositories.gradlePluginPortal()
+  settings.pluginManagement.repositories.mavenCentral()
+  mirrored(settings.pluginManagement.repositories)
+  mirrored(settings.buildscript.repositories)
+  mirrored(settings.dependencyResolutionManagement.repositories)
+}
+allprojects {
+  mirrored(buildscript.repositories)
+  mirrored(repositories)
+}

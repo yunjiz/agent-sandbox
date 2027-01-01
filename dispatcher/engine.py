@@ -592,7 +592,7 @@ class Engine:
         self._policy(job_id).write_text(json.dumps(
             {"password_sha256": hashlib.sha256(password.encode()).hexdigest(), "sites": sites}))
         url = f"http://{job_id}:{password}@internet:3128"
-        env = {"NO_PROXY": "llm,npm-registry,pypi,localhost,127.0.0.1", "HTTP_PROXY": url, "HTTPS_PROXY": url}
+        env = {"NO_PROXY": "llm,npm-registry,pypi,maven,goproxy,crates,localhost,127.0.0.1", "HTTP_PROXY": url, "HTTPS_PROXY": url}
         env |= {k.lower(): v for k, v in env.items()} | {"NODE_USE_ENV_PROXY": "1"}
         return [a for k, v in env.items() for a in ("-e", f"{k}={v}")]
 
