@@ -60,6 +60,7 @@ class Config:
     stuck_s: int = 600
     setup_timeout_s: int = 600
     checkpoint_s: int = 120      # how often a sandbox saves its work so far; 0 means never
+    coding_thinking: int = 4000  # tokens the agent may think before each step; 0 means no limit
     review_timeout_s: int = 600
     review_thinking: int = 4000  # tokens the reviewer may think before each step; 0 means no limit
     review_poll_s: int = 30      # how often to look for new commits during a review
@@ -94,8 +95,9 @@ class Config:
             raise ValueError(f"checkpoint_s must be a number from 0, not {self.checkpoint_s!r}")
         if type(self.review_timeout_s) is not int or self.review_timeout_s < 10:
             raise ValueError(f"review_timeout_s must be a number from 10, not {self.review_timeout_s!r}")
-        if type(self.review_thinking) is not int or self.review_thinking < 0:
-            raise ValueError(f"review_thinking must be a number from 0, not {self.review_thinking!r}")
+        for name in ("coding_thinking", "review_thinking"):
+            if type(n := getattr(self, name)) is not int or n < 0:
+                raise ValueError(f"{name} must be a number from 0, not {n!r}")
         if not isinstance(self.review_repos, (list, tuple)) or not all(re.fullmatch(NAME, str(r)) for r in self.review_repos):
             raise ValueError('review_repos must be a list like ["owner/name"]')
 

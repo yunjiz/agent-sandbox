@@ -89,7 +89,7 @@ and `status` shows it too. If new commits arrive during a review, it begins agai
 
 A review takes at most 10 minutes. Findings that could not be checked a second time by then are kept, and marked "not
 double-checked". Under `[limits]`, `review_timeout_s` changes the time, and `review_thinking` how long the model may think
-before each step.
+before each step. `coding_thinking` does the same for coding jobs.
 
 Set `review = "manual"` for a repo to review only when you ask, or `"off"`. `post` works for the repos in your config. To
 allow more, add `review_repos = ["owner/name"]` at the top of `config.local.toml`, and give your GitHub token access to them.
@@ -265,6 +265,10 @@ export TEST_INTERNET_DIR=<main folder>/data/internet   # the folder the running 
 TEST_IMAGE=agent-sandbox:mine-fake .venv/bin/pytest -n 4 --ignore tests/test_internet.py --ignore tests/test_packages.py
 TEST_IMAGE=agent-sandbox:mine .venv/bin/pytest -n 4 tests/test_internet.py tests/test_packages.py
 ```
+
+### How good is it?
+`evals/` holds 12 tasks with tests that the agent never sees. Run them before and after a change of the model, the
+instructions or the limits, and compare: see [evals/README.md](evals/README.md).
 
 ## License
 MIT, see [LICENSE](LICENSE).

@@ -1,0 +1,20 @@
+level = "hard"
+kind = "feature"
+language = "python"
+test_command = "python3 -m pytest -q -p no:cacheprovider"
+hidden_command = "python3 -m pytest -q -p no:cacheprovider -c /dev/null --rootdir . hidden"
+task = """
+Write next_run(expression, after) in cron.py. It returns the first full minute strictly later than the datetime `after` that
+matches a cron expression, as a datetime without seconds. The rules:
+- Five fields, separated by spaces: minute (0-59), hour (0-23), day of the month (1-31), month (1-12), weekday (0-7, where
+  both 0 and 7 are Sunday).
+- A field is a list, separated by commas, of: *, a number, a range such as 1-5, or * or a range followed by a step, such as
+  */15 or 10-40/10.
+- Months can also be written JAN to DEC and weekdays SUN to SAT, in capitals or not, also in ranges and lists.
+- If both the day of the month and the weekday are restricted, a day matches when either of them does. A field that begins
+  with * does not count as restricted; then both must match.
+- Anything else raises ValueError: a wrong number of fields, numbers outside their limits, ranges that run backwards, a step
+  of 0, empty list items. So does an expression that can never match, such as 30 February.
+- It has to be quick, also when the next match is years away.
+Add tests.
+"""

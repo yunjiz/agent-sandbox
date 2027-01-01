@@ -1,0 +1,9 @@
+level = "hard"
+kind = "feature"
+language = "python"
+test_command = "python3 -m pytest -q -p no:cacheprovider"
+hidden_command = "python3 -m pytest -q -p no:cacheprovider -c /dev/null --rootdir . hidden"
+task = """
+Write the class Cache in cache.py: a cache in memory with a limited size, whose entries also expire. README.md describes
+exactly what it has to do. It is used by several threads at once. Use only the standard library, and add tests.
+"""

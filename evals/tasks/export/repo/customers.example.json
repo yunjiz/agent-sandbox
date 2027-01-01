@@ -1,0 +1,6 @@
+[
+  {"id": 1, "name": "Anna Smith", "city": "Leeds", "phone": "0113 496 0000"},
+  {"id": 2, "name": "Berg, Lind & Co", "city": "Oslo", "phone": "21 00 00 00"},
+  {"id": 3, "name": "Li Wei", "city": "Leiden", "phone": "071 000 0000"},
+  {"id": 4, "name": "Sam Jones", "city": "Cardiff", "phone": null}
+]

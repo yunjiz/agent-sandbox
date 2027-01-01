@@ -1,0 +1,10 @@
+level = "hard"
+kind = "fix"
+language = "node"
+test_command = "npm test"
+hidden_command = "node --test hidden/hidden.test.js"
+task = """
+Our jobs use runAll in pool.js. Under load it sometimes never finishes, sometimes runs more tasks than the limit, and after a
+failure it keeps starting tasks. One of our tests shows part of this. Fix it, so that runAll does what the comment above it
+promises, in every case. Add tests.
+"""

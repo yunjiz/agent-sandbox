@@ -1,0 +1,11 @@
+level = "easy"
+kind = "feature"
+language = "node"
+test_command = "npm test"
+hidden_command = "node --test hidden/hidden.test.js"
+task = """
+Give slugify in slug.js an optional second argument, maxLength. The result must never be longer than that. Cut between
+words, so that only whole words are left. Only if the first word alone is too long, cut inside that word. The result must
+never end with a dash. A maxLength that is not a whole number from 1 upwards must throw a RangeError. Without maxLength
+nothing changes. Add tests.
+"""

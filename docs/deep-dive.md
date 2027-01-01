@@ -221,7 +221,7 @@ Another trial had five small changes to existing tests, each reviewed twice. All
 
 **Keeping it short.** The first review on real work took 24 minutes: 20 of them in the second pass, where the model kept thinking about one finding. So there are three limits now.
 
-- **Thinking per step.** The model server ends the thinking after 4,000 tokens, and the model has to act. Coding jobs are not limited.
+- **Thinking per step.** The model server ends the thinking after 4,000 tokens, and the model has to act. Coding jobs have the same limit, `coding_thinking`: without it, 7 of 12 hard evaluation jobs delivered nothing, and with it 2 of 12. The number of fully correct results stayed at 4.
 - **First pass.** It gets 70% of the time. If that runs out, the agent is asked once to write down what it has found.
 - **Whole review.** At 10 minutes it ends, with whatever has been found and checked by then.
 
@@ -325,6 +325,8 @@ Planning began on December 29, 2026. The system was built on December 30 as a ba
 | Faster reviews | Time limits, restarts on new commits, a chat that does not wait | 204 |
 | Breaking changes | Changed tests are reported instead of blocking the pull request | 215 |
 | Shutdowns | Checkpoints, pausing, `update.sh`, secret scan, daily copies | 251 |
+| Evaluation set | 12 tasks with hidden tests, a baseline, comparing | 267 |
+| Thinking limit | At most 4,000 tokens of thinking per step in coding jobs, measured | 269 |
 
 ### Problems found along the way
 
@@ -340,13 +342,13 @@ Planning began on December 29, 2026. The system was built on December 30 as a ba
 
 ## 13. Tests and results
 
-**251 automated tests** run in about two minutes. Most start a real dispatcher and real containers, but replace the AI with a scripted agent that behaves badly on demand: it lies, cheats on tests, hangs, floods the disk, forges results or crashes. That makes failures repeatable, which a real model would not. GitHub is replaced by a stand-in.
+**269 automated tests** run in about two minutes. Most start a real dispatcher and real containers, but replace the AI with a scripted agent that behaves badly on demand: it lies, cheats on tests, hangs, floods the disk, forges results or crashes. That makes failures repeatable, which a real model would not. GitHub is replaced by a stand-in.
 
 GitHub Actions runs all of them for every pull request, on GitHub's own machines and without any secrets.
 
 | Test file | Tests | Covers |
 |---|---|---|
-| test_dispatcher.py | 30 | Job endings, limits, cancelling, restarts, API rules |
+| test_dispatcher.py | 32 | Job endings, limits, cancelling, restarts, API rules |
 | test_internet.py | 22 | Private addresses, allowlist tricks, expired access |
 | test_github.py | 27 | Pull requests, follow-ups, drafts, retries, blocked workflow changes |
 | test_monorepo.py | 8 | New projects, protected check script |
@@ -355,8 +357,13 @@ GitHub Actions runs all of them for every pull request, on GitHub's own machines
 | test_threads.py | 13 | Older databases, linked jobs, continued conversations and work, unsafe session files |
 | test_review.py | 58 | Findings that are kept or dropped, time limits, new commits, posting once, hostile answers, links, fixing |
 | test_shutdown.py | 36 | Reboots in every stage, fake checkpoints, pausing, updating, secrets, copies of the queue |
+| test_evals.py | 16 | Hidden tests that need the work and accept a solution, measuring, comparing |
 | test_web.py | 23 | Web access, questions, hostile answers |
 | test_packages.py | 5 | Installs work, and 14 ways around the mirror do not |
+
+### The evaluation set
+
+`evals/` holds 12 tasks with tests that the agent never sees, so a change of the model or of a prompt can be measured. In the first baseline, Qwen4 solved all 24 runs of easy and medium tasks and 4 of 12 runs of hard ones. Seven of the eight failures were not wrong code: the model thought until its time was over. See [evals/README.md](../evals/README.md).
 
 ### Real jobs with Qwen4
 
@@ -385,7 +392,7 @@ The live queue holds nine finished jobs, all successful. Five more trial runs th
 ### Suggested order
 
 1. **Add a second login** in front of any chat page that is reachable from the internet.
-2. **Measure:** a fixed set of varied tasks, with success rate, time and tokens.
+2. **Catch more small mistakes:** most hard evaluation jobs now finish, but 6 of 10 with a mistake that the repo's own tests miss.
 3. **Stronger isolation,** such as gVisor or small virtual machines, before anyone else uses it.
 4. **Write a small agent loop** and compare it with OpenCode on the same tasks. This is the best way to learn what the agent itself does.
 

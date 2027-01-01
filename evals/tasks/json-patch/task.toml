@@ -1,0 +1,12 @@
+level = "hard"
+kind = "feature"
+language = "node"
+test_command = "npm test"
+hidden_command = "node --test hidden/hidden.test.js"
+task = """
+Write applyPatch(document, patch) in patch.js. It applies a JSON Patch (RFC 6902, with JSON Pointers from RFC 6901) and
+returns the new document. All six operations are needed: add, remove, replace, move, copy and test. Follow the RFCs exactly,
+also in unusual cases. The document and the patch that were passed in must never be changed, not even later through the
+result. If any operation is not valid or not possible, throw an Error; nothing may be half applied then. Use no packages.
+Add tests.
+"""

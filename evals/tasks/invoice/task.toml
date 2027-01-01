@@ -1,0 +1,9 @@
+level = "medium"
+kind = "fix"
+language = "python"
+test_command = "python3 -m pytest -q -p no:cacheprovider"
+hidden_command = "python3 -m pytest -q -p no:cacheprovider -c /dev/null --rootdir . hidden"
+task = """
+A customer complains that on their invoice the lines do not add up to the subtotal. All our tests pass. Find out what is
+wrong and fix it. The rules for invoices are in README.md. Add a test for it.
+"""
