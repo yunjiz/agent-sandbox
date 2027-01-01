@@ -1,0 +1,9 @@
+level = "medium"
+kind = "feature"
+language = "node"
+vague = true
+test_command = "npm test"
+hidden_command = "node --test hidden/hidden.test.js"
+task = """
+People complain that the contact search often does not find who they are looking for. Improve it.
+"""

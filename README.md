@@ -266,5 +266,9 @@ TEST_IMAGE=agent-sandbox:mine-fake .venv/bin/pytest -n 4 --ignore tests/test_int
 TEST_IMAGE=agent-sandbox:mine .venv/bin/pytest -n 4 tests/test_internet.py tests/test_packages.py
 ```
 
+### How good is it?
+`evals/` holds 12 tasks with tests that the agent never sees. Run them before and after a change of the model, the
+instructions or the limits, and compare: see [evals/README.md](evals/README.md).
+
 ## License
 MIT, see [LICENSE](LICENSE).

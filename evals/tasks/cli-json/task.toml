@@ -1,0 +1,11 @@
+level = "easy"
+kind = "feature"
+language = "node"
+test_command = "npm test"
+hidden_command = "node --test hidden/hidden.test.js"
+task = """
+Add a --json option to count.js. With it, the program prints JSON instead of text, and nothing else: for one file an object
+with the keys file, lines, words and characters, and for several files an array of such objects in the order given. The
+option may stand anywhere among the arguments. With --json but no file, it must fail with the usage message like today.
+Without --json nothing changes. Add tests.
+"""

@@ -1,0 +1,9 @@
+level = "medium"
+kind = "fix"
+language = "python"
+vague = true
+test_command = "python3 -m pytest -q -p no:cacheprovider"
+hidden_command = "python3 -m pytest -q -p no:cacheprovider -c /dev/null --rootdir . hidden"
+task = """
+The nightly export is broken for some customers. Fix it.
+"""

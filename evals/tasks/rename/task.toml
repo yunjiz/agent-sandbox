@@ -1,0 +1,10 @@
+level = "easy"
+kind = "refactor"
+language = "python"
+test_command = "python3 -m pytest -q -p no:cacheprovider"
+hidden_command = "python3 -m pytest -q -p no:cacheprovider -c /dev/null --rootdir . hidden"
+task = """
+In the weather package, rename c2f to celsius_to_fahrenheit and f2c to fahrenheit_to_celsius, and use the new names
+everywhere. Other people import the old names from weather.convert, so those must keep working there, but calling them must
+give a DeprecationWarning. What the report and the command line print must not change, and they must cause no warnings.
+"""

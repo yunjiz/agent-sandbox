@@ -1,0 +1,6 @@
+02:00:01 reading customers.csv
+02:00:01 line 2: ok
+02:00:01 line 3: ERROR expected 4 fields, got 5
+02:00:01 line 4: ok
+02:00:01 line 5: ERROR 'None' is not a phone number
+02:00:01 2 of 4 customers imported

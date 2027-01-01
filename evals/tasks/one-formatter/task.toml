@@ -1,0 +1,10 @@
+level = "medium"
+kind = "refactor"
+language = "python"
+test_command = "python3 -m pytest -q -p no:cacheprovider"
+hidden_command = "python3 -m pytest -q -p no:cacheprovider -c /dev/null --rootdir . hidden"
+task = """
+bill.py, statement.py and bank.py each have their own _fmt function for amounts of money. Replace them by a single function
+called format_money in a new file money.py, with options where they are needed, and use it in all three. No _fmt may be left,
+and the three files must not format cents themselves any more. What the public functions return must stay exactly the same.
+"""

@@ -1,0 +1,9 @@
+level = "easy"
+kind = "fix"
+language = "python"
+test_command = "python3 -m pytest -q -p no:cacheprovider"
+hidden_command = "python3 -m pytest -q -p no:cacheprovider -c /dev/null --rootdir . hidden"
+task = """
+The tests fail. Fix from_roman in roman.py. It must also raise ValueError for anything that is not a correctly written
+Roman numeral from I to MMMCMXCIX, such as "IIII", "IC" or an empty text.
+"""
