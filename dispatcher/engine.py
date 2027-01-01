@@ -1,7 +1,7 @@
 r"""Runs queued jobs in sandboxes and decides how each one ended.
 
 queued -> running -> verifying -> (publishing ->) succeeded | tests_failed
-                 \-> no_changes | failed | timed_out | stuck | cancelled
+                 \-> no_changes | needs_input | failed | timed_out | stuck | cancelled
 A review skips the checks: running -> (publishing ->) succeeded.
 """
 import asyncio
@@ -377,6 +377,11 @@ class Engine:
             return "failed", f"agent exited with code {exit_code}: {reason}"
         if job["kind"] == "review":
             return None
+        if seen["questions"]:  # changes it made already are kept for the follow-up
+            self.store.update(job_id, summary=seen["questions"])
+            return "needs_input", None
+        if job["kind"] == "plan":
+            return ("succeeded", None) if seen["summary"] else ("failed", seen["error"] or "the agent wrote no plan")
         if not results.is_regular_file(folder / "out/result.bundle"):
             return "no_changes", seen["error"] or NO_CHANGES
         return None
@@ -398,6 +403,8 @@ class Engine:
         else:
             await self._prepare_code(job, repo, folder)
             extra = ["-e", f"THINKING={self.c.coding_thinking}"]
+            if (repo.ask_first or job["kind"] == "plan") and not job["repair"]:
+                extra += ["-e", "ASK=1"]
             if repo.internet != "packages":
                 extra += self._open_internet(job["id"], repo)
             if repo.internet == "full" or SEARCH_SITE in repo.allowed_sites:
@@ -428,6 +435,8 @@ class Engine:
             results.copy_session(self.folder(earlier) / "out", folder / "in")
             (folder / "in/history.txt").write_text(self._history(job))
             continued, note = await self._continue_code(job, repo, folder, earlier)
+            if earlier["status"] == "needs_input":
+                note += f" You asked the user:\n\n{earlier['summary']}\n\nThe new request below is the reply to that.\n\n"
             (folder / "in/note.txt").write_text(note + self.reviews.note(job, earlier))
         if continued:
             return
@@ -555,8 +564,10 @@ class Engine:
                     "The earlier result is no longer available, so this started from the newest code."])
                 return False, "You are now on the newest version of the main branch, without your earlier changes."
             base, before = await self._unpack(work, old)
-            start = await self._saved_work(work, old, earlier, before) or before
-            if start != before and earlier["status"] in ("timed_out", "failed", "stuck", "cancelled"):
+            # A plan changes nothing, whatever its sandbox left behind.
+            start = earlier["kind"] != "plan" and await self._saved_work(work, old, earlier, before) or before
+            stopped = earlier["status"] in ("timed_out", "failed", "stuck", "cancelled", "needs_input")
+            if start != before and stopped or (stopped or earlier["kind"] == "plan") and (old / "in/unchecked").exists():
                 # Never checked, so check it now even if the agent finds nothing left to do.
                 (folder / "in/unchecked").touch()
             bundle.unlink(missing_ok=True)
@@ -581,7 +592,7 @@ class Engine:
         self._policy(job_id).write_text(json.dumps(
             {"password_sha256": hashlib.sha256(password.encode()).hexdigest(), "sites": sites}))
         url = f"http://{job_id}:{password}@internet:3128"
-        env = {"NO_PROXY": "llm,npm-registry,pypi,localhost,127.0.0.1", "HTTP_PROXY": url, "HTTPS_PROXY": url}
+        env = {"NO_PROXY": "llm,npm-registry,pypi,maven,goproxy,crates,localhost,127.0.0.1", "HTTP_PROXY": url, "HTTPS_PROXY": url}
         env |= {k.lower(): v for k, v in env.items()} | {"NODE_USE_ENV_PROXY": "1"}
         return [a for k, v in env.items() for a in ("-e", f"{k}={v}")]
 

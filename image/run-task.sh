@@ -5,12 +5,13 @@
 # (a summary, in case that cannot be loaded) and note.txt (what the code is now).
 # While the agent works, /out also gets checkpoints, from which a new sandbox can go on if this one is cut off.
 # MODE is the kind of job: code (the default) or plan. Reviews have their own script. SEARCH=1 allows web search.
+# ASK=1 lets the agent ask the user something: that ends the job, and the reply starts a follow-up.
 set -uo pipefail
 [ "${MODE:-code}" != review ] || exec run-review
 git config --global user.name  "sandbox-agent"
 git config --global user.email "agent@sandbox.invalid"
 # Never commit downloaded packages, even if the repo forgot to ignore them.
-printf 'node_modules/\n.venv/\n__pycache__/\n' >~/.gitignore-sandbox
+printf 'node_modules/\n.venv/\n__pycache__/\ntarget/\n.gradle/\n' >~/.gitignore-sandbox
 git config --global core.excludesFile ~/.gitignore-sandbox
 git clone -q /in/repo.bundle /workspace/repo || exit 90
 cd /workspace/repo || exit 90
@@ -29,8 +30,11 @@ if [ -n "${SETUP_CMD:-}" ]; then
 fi
 
 # OpenCode adds this file to every conversation, next to the repo's own AGENTS.md.
-if [ "${MODE:-code}" = code ]; then
+if [ "${MODE:-code}" = plan ]; then
+  cp /usr/local/share/agent-plan.md ~/.config/opencode/AGENTS.md
+else
   { cat /usr/local/share/agent-instructions.md
+    [ "${ASK:-}" != 1 ] || cat /usr/local/share/agent-ask.md
     printf '\nThe check runs these commands from the top folder of the repo:\n```\n'
     [ -z "${SETUP_CMD:-}" ] || printf '%s\n' "$SETUP_CMD"
     printf '%s\n```\n' "${TEST_CMD:-}"
@@ -41,12 +45,14 @@ fi
 # Do not offer a search that cannot work. And the model server ends each stretch of thinking at THINKING tokens, after
 # which the model has to act: otherwise it can spend all of its time on one thought.
 settings=~/.config/opencode/opencode.jsonc
-jq --argjson thinking "${THINKING:-0}" --arg search "${SEARCH:-}" 'if $search != "1" then .websearch = false else . end
+jq --argjson thinking "${THINKING:-0}" --arg search "${SEARCH:-}" --arg ask "${ASK:-}" '
+  if $search != "1" then .websearch = false else . end | if $ask != "1" then .permission.question = "deny" else . end
   | if $thinking > 0 then .providers[].models[].body.thinking_token_budget = $thinking else . end' $settings >/tmp/settings &&
   cp /tmp/settings $settings
 
-options=() session="" resumed=false
-[ "${MODE:-code}" = plan ] && options+=(--agent plan)
+# Always named, because a continued conversation otherwise stays in the mode it was in.
+options=(--agent build) session="" resumed=false
+[ "${MODE:-code}" = plan ] && options=(--agent plan)
 if [ -f /in/session.json ] && [ -f /in/session-id ]; then
   if timeout -k 5 60 opencode session import --standalone /in/session.json </dev/null >/out/session.log 2>&1; then
     session=$(cat /in/session-id) resumed=true
@@ -97,9 +103,18 @@ if [ "${CHECKPOINT_S:-0}" -gt 0 ]; then
   saver=$!
 fi
 
+: >/out/events.jsonl
 timeout -k 10 "${AGENT_TIMEOUT:-1200}" opencode run --standalone --auto --format json "${options[@]}" \
-  "$task" </dev/null >/out/events.jsonl 2>/out/agent.log
+  "$task" </dev/null >/out/events.jsonl 2>/out/agent.log &
+agent=$!
+# Nobody can answer in here: OpenCode cancels the question and tells the agent to guess. So stop it there. The
+# dispatcher finds the question in the events.
+if [ "${ASK:-}" = 1 ]; then
+  { grep -qm1 '"type":"tool",[^{}]*"tool":"question"' < <(tail -n +1 -f /out/events.jsonl) && touch /tmp/asked && kill "$agent"; } 2>/dev/null &
+fi
+wait "$agent"
 agent_exit=$?
+[ ! -e /tmp/asked ] || agent_exit=0
 [ -z "$saver" ] || kill "$saver"
 
 # Commit anything the agent left uncommitted, so no work is lost.
@@ -109,8 +124,8 @@ git diff --cached --quiet || git commit -q -m "Agent changes for job $JOB_ID"
 git checkout -q -B "agent/$JOB_ID"
 commits=$(git rev-list --count "$base..HEAD")
 git diff "$base" HEAD >/out/changes.patch
-# If the earlier work was never checked, export it even when there is nothing to add.
-{ [ "$commits" -gt 0 ] || [ -f /in/unchecked ]; } && git bundle create -q /out/result.bundle "$original..agent/$JOB_ID"
+# If the earlier work was never checked, export it even when there is nothing to add. A plan has no result but its text.
+[ "${MODE:-code}" = plan ] || { [ "$commits" -gt 0 ] || [ -f /in/unchecked ]; } && git bundle create -q /out/result.bundle "$original..agent/$JOB_ID"
 
 # Save the conversation, so that a follow-up job can continue it. Failing here is not a problem.
 # The agent may have replaced files with pipes that never end, so check first and limit the time.

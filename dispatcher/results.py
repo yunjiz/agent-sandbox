@@ -87,10 +87,24 @@ def parse_sites(raw: bytes) -> dict:
     return out
 
 
+def as_questions(given) -> str:
+    """What the agent asked with its question tool, as a list to choose from: "1", or "2b" if there are several questions."""
+    asked = []
+    some = lambda items: items if isinstance(items, list) else []
+    for q in [q for q in some(given.get("questions")) if isinstance(q, dict) and str(q.get("question") or "").strip()][:4]:
+        options = [o for o in some(q.get("options")) if isinstance(o, dict) and o.get("label")][:8]
+        asked.append((" ".join(str(q["question"]).split())[:1000],
+                      [" ".join(f"{o['label']}: {o.get('description') or ''}".split()).rstrip(":")[:300] for o in options]))
+    if len(asked) == 1:
+        return "\n".join([f"**{asked[0][0]}**", "", *(f"{n}. {o}" for n, o in enumerate(asked[0][1], 1))]).strip()
+    return "\n\n".join("\n".join([f"**{n}. {text}**", "", *(f"- {n}{'abcdefgh'[i]}: {o}" for i, o in enumerate(options))]).strip()
+                       for n, (text, options) in enumerate(asked, 1))
+
+
 def parse_events(raw: bytes) -> dict:
     """Turns OpenCode's JSON event stream into counts and readable progress."""
     out = {"steps": 0, "tool_calls": 0, "input_tokens": 0, "output_tokens": 0,
-           "summary": None, "error": None, "progress": []}
+           "summary": None, "error": None, "progress": [], "questions": None}  # questions: if it stopped to ask
     for line in raw.splitlines():
         try:
             event = json.loads(line)
@@ -109,9 +123,13 @@ def parse_events(raw: bytes) -> dict:
                             state.get("title") or "")
                 what = " ".join(str(what).replace("/workspace/repo/", "").split())
                 out["tool_calls"] += 1
+                out["questions"] = None
+                if part.get("tool") == "question" and (asked := as_questions(given)):
+                    out["questions"], what = asked, "asks you something"
                 out["progress"].append(f"[{part.get('tool', 'tool')}] {str(what)[:200]}")
             elif kind == "text" and part.get("text"):
                 out["summary"] = str(part["text"])[:20_000]
+                out["questions"] = None
                 out["progress"].append(str(part["text"])[:500])
             elif kind == "error":
                 out["error"] = json.dumps(event.get("error") or event)[:1000]

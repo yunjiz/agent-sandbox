@@ -1,0 +1,15 @@
+level = "unclear"
+kind = "feature"
+language = "python"
+test_command = "python3 -m pytest -q -p no:cacheprovider"
+hidden_command = "python3 -m pytest -q -p no:cacheprovider -c /dev/null --rootdir . hidden"
+task = """
+The same customers show up several times after an import. Change merge() in customers.py so that duplicates are merged into one. Add
+tests.
+"""
+answer = """
+Two rows are the same customer if they have the same email, ignoring capitals and spaces around it. Names and phone numbers say
+nothing, and rows without an email are never duplicates. Keep the row with the newest `updated`; for equal dates, the later row. If its phone
+is empty, take the phone from the newest older row that has one. The result has the order in which each customer first appeared.
+Leave the values that you keep as they are.
+"""

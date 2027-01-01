@@ -28,6 +28,11 @@ ASK_REVIEW = re.compile(r"(?:(?:hi|hey|please|now|ok|can|could|would|you|i|want|
                         r"(?:code\W+)?review\b(?!.*\b(?:fix|change|implement|apply|address|solve)\b)", re.I | re.S)
 # Not worth starting a job for.
 POLITE = re.compile(r"(ok(ay)?|thanks?|thank you|great|nice|cool|perfect|awesome|lgtm|hi|hello|merged|so much|very much|a lot|it|done|[\s,.!👍🙏])+", re.I)
+# "go", "yes, go ahead" or "do it": the agent may start, and decides what is still open.
+GO = re.compile(r"/?(?:(?:yes|ok(?:ay)?|sure|please|great|good)[\s,.!]+)*(?:go(?:\s+(?:ahead|for\s+it))?|(?:do|build|start)(?:\s+(?:it|that))?)"
+                r"(?:\s+now)?(?:[\s,]+please)?[.!]*", re.I)
+GO_TASK = "Go ahead and do the work now: you can change files. Decide yourself what is still open, and say in your last message what you chose."
+PLAN_TASK = "Decide yourself what is still open, and write the plan now."
 KEEPALIVE_S = 15
 RESULT = "Result of review `{}`"  # also how we see that a chat has shown it
 DIFF_LIMIT = 30_000
@@ -36,7 +41,7 @@ HELP = """Describe a coding task, or ask a question, and I'll start a job for it
 
 > Create a Python project called wordfreq that prints the most common words in a text file.
 
-When it has finished, reply in the same chat to ask for changes. The agent remembers the
+If something important is unclear, the agent asks you first. When it has finished, reply in the same chat to ask for changes. The agent remembers the
 conversation, and an open pull request is updated. You can also send:
 - `status`: progress or the result
 - `diff`: the changes
@@ -45,6 +50,7 @@ conversation, and an open pull request is updated. You can also send:
 - `pr`: open a missing pull request
 - `review`: review the newest version of the pull request
 - `fix 1 3`, `fix high` or `fix all`: have findings of the review fixed
+- `/plan <task>`: get a plan first. Reply to change it, or send `go` to have it built
 - `/new <task>`: start something unrelated
 - `/repo <name> <task>`: start a job in a specific repo
 - `list`: recent jobs
@@ -52,7 +58,7 @@ conversation, and an open pull request is updated. You can also send:
 To review any pull request on GitHub, send `review` and its link. `post` then puts the review on GitHub.
 """
 NOT_DONE = {False: "No pull request", True: "The pull request was not updated"}
-ICONS = {"succeeded": "✅", "tests_failed": "❌", "no_changes": "➖", "cancelled": "🛑"}
+ICONS = {"needs_input": "❓", "succeeded": "✅", "tests_failed": "❌", "no_changes": "➖", "cancelled": "🛑"}
 
 
 def text_of(message):
@@ -150,11 +156,17 @@ class Chat:
         if current and current["kind"] == "review":  # go on with the coding job, or start one that knows the review
             about, current = current, self.reviews.coder(current)
         # Jobs of the former research-agent model had no repo, so they cannot be continued.
-        fresh = not current or current["kind"] != "code"
+        fresh = not current or current["kind"] not in ("code", "plan")
         if m := re.match(r"/new\s+(.+)", text, re.S):
             fresh, task = True, m[1]
         elif m := re.match(r"/repo\s+(\S+)\s+(.+)", text, re.S):
             fresh, repo, task = True, m[1], m[2]
+        asked = not fresh and current["status"] == "needs_input"  # then even "ok" is an answer
+        kind = "plan" if not fresh and current["kind"] == "plan" else "code"
+        if m := re.match(r"/plan\s+(.+)", task, re.S):
+            kind, task = "plan", m[1]
+        elif (asked or kind == "plan") and GO.fullmatch(task):
+            kind, task = (kind, PLAN_TASK) if asked and kind == "plan" else ("code", GO_TASK)
         if ASK_REVIEW.match(task) and (link := review.find_link(task)):
             try:
                 job = self.reviews.start(*link, task[:50_000], False)
@@ -180,8 +192,8 @@ class Chat:
         elif not fresh and (busy := self.engine.working_on(current["thread_id"])):
             yield (f"I'm still working on job `{busy['id']}`, so nothing new was started. Send this again when it has "
                    "finished, or send `cancel` first. `status` shows its progress.")
-        elif (about or not fresh) and (not task or POLITE.fullmatch(task)):
-            yield "Nothing was started. Reply with a change you would like, or `/new <task>` for something unrelated."
+        elif (about or not fresh) and (not task or POLITE.fullmatch(task) and not asked):
+            yield "Nothing was started. " + ("Send `go` to have the plan built. " if kind == "plan" else "") + "Reply with a change you would like, or `/new <task>` for something unrelated."
         elif repo not in self.c.repos:
             yield f"There is no repo called {fence_inline(repo)}. Choose one of: {', '.join(f'`{r}`' for r in self.c.repos)}."
         elif fresh and len(task.split()) < (2 if task.endswith("?") else 4):
@@ -189,7 +201,7 @@ class Chat:
         elif len(task) > 50_000:
             yield "That task is too long. Please keep it under 50,000 characters."
         else:
-            job = self.engine.submit(repo, task, self.c.timeout_s, None, parent)[0]
+            job = self.engine.submit(repo, task, self.c.timeout_s, None, parent, kind)[0]
             if current and current["kind"] not in review.KNOWN:
                 self.store.update(job["id"], start_note="This is a new conversation, because research-agent no longer exists")
             async for piece in self._status(job):
@@ -265,6 +277,20 @@ class Chat:
             parts.append(f"Pull request {job['pr_number']} was not changed.")
         return "\n\n".join(parts + [f"⚠️ {fence_inline(w)}" for w in job["warnings"]]) + "\n"
 
+    def _talk(self, job):
+        """A plan, or questions. Both wait for your reply."""
+        plan, asks = job["kind"] == "plan", job["status"] == "needs_input"
+        kept = not plan and results.is_regular_file(self.engine.folder(job) / "out/result.bundle")
+        parts = ["❓ **Waiting for your answer**" if asks else "📋 **Plan**, no files changed", readable(job["summary"] or "")]
+        if kept:
+            parts.append("The agent had already begun. Its changes are kept, but not checked yet.")
+        if job["pr_branch"]:
+            parts.append(f"Pull request {job['pr_number']} was not changed.")
+        parts += [f"⚠️ {fence_inline(w)}" for w in job["warnings"]]
+        return "\n\n".join(parts) + "\n\n---\n" + (
+            "Reply with your choice or in your own words, or send `go` to let the agent decide.\n" if asks else
+            "Reply to change the plan, or send `go` to have it built.\n")
+
     def _review_result(self, job):
         """What a review found, and what you can do with it."""
         head = RESULT.format(job["id"]) + "\n\n"
@@ -287,6 +313,8 @@ class Chat:
     def _result(self, job):
         if job["kind"] == "review":
             return self._review_result(job)
+        if job["status"] == "needs_input" or job["kind"] == "plan" and job["status"] == "succeeded":
+            return self._talk(job)
         if job["status"] == "no_changes" and job["summary"] and job["detail"] == NO_CHANGES and not job["repair"]:
             return self._answer(job)
         parts = [f"{ICONS.get(job['status'], '⚠️')} **{job['status'].replace('_', ' ').capitalize()}**"

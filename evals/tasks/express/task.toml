@@ -1,0 +1,13 @@
+level = "unclear"
+kind = "feature"
+language = "node"
+test_command = "npm test"
+hidden_command = "node --test hidden/hidden.test.js"
+task = """
+We now also offer express shipping. Add it to shipping() as the method 'express', with the prices we agreed on with the
+carrier. Add tests.
+"""
+answer = """
+Express costs 1295 cents in NL, BE and DE, and 2450 cents in FR. Other countries have no express: throw an Error. It is never
+free, but orders from 15000 cents get 500 cents off the express price.
+"""

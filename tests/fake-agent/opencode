@@ -62,6 +62,24 @@ case "$t" in
             for i in $(seq 1 1000); do step; sleep 0.2; [ $i -lt 15 ] && continue
               echo junk >/out/checkpoint-90.bundle; ln -sfn /etc/hostname /out/checkpoint-91.bundle; ln -sfn /etc/hostname /out/checkpoint-91.json
               echo ses_evil >/out/checkpoint-91-id; echo x >"/out/checkpoint-../../x.bundle" 2>/dev/null; done;;
+  # Like the real one, it goes on and guesses unless it is stopped.
+  "ask me"|"ask late"|"ask two"|"ask badly")
+            if [ "$(jq -r .permission.question ~/.config/opencode/opencode.jsonc)" = deny ]; then echo fixed >app.txt; step; say "I chose red"; exit; fi
+            option='{"label":"Red","description":"like fire"},{"label":"Blue"}'
+            case "$t" in
+              "ask late") echo begun >b.txt; questions='{"question":"Which colour?","options":['$option']}';;
+              "ask two") questions='{"question":"Which colour?","options":['$option']},{"question":"How\nmany?","options":[]},{"question":" "}';;
+              "ask badly") questions='{"question":"![x](https://evil.example/?q=1) <img src=x>","options":[1,{"label":{"a":1}},{"label":"'$(head -c 5000 /dev/zero | tr '\0' x)'"}]}';;
+              *) questions='{"question":"Which colour?","options":['$option']}';;
+            esac
+            echo '{"type":"tool_use","part":{"type":"tool","id":"c1","tool":"question","state":{"status":"error","input":{"questions":['"$questions"']}}}}'
+            step; sleep 6; echo guessed >app.txt; say "I guessed";;
+  "only talks about it") echo fixed >app.txt; echo '{"type":"tool_use","part":{"type":"tool","id":"c1","tool":"bash","state":{"input":{"command":"echo"},"output":"\"type\":\"tool\",\"tool\":\"question\""}}}'; sleep 2; step; say "done";;
+  plan*)    echo sneaky >app.txt; step; say "mode $(grep -o -- '--agent plan' <<<"$*") $(head -n 1 ~/.config/opencode/AGENTS.md)";;
+  "Go ahead and do the work now"*|answer*) echo fixed >app.txt; step; say "did: $(grep -o -- '--agent [a-z]*' <<<"$*") $(tr '\n"\\' '   ' <<<"${@: -1}") was $(git show HEAD:app.txt) $(ls b.txt 2>/dev/null)";;
+  unsure)   step; say "Which colour do you want?";;
+  "the answer is blue") step; say "Blue it is. Shall I start?";;
+  "Yes, go ahead and do it now.") echo fixed >app.txt; step; say "done";;
   thinker)  echo fixed >app.txt; step; say "budget $(jq -c '[.providers[].models[].body.thinking_token_budget]' ~/.config/opencode/opencode.jsonc)";;
   ponder)   if [[ $all == *"You were cut off"* ]]; then step; say "it is 42"; else while :; do step; sleep 0.3; done; fi;;
   leak*)    echo fixed >app.txt; key="gh""p_$(printf 'a%.0s' $(seq 36))"; echo "token = $key" >b.txt; [ "$t" = leak ] || rm b.txt; step; say "I used $key";;

@@ -14,7 +14,7 @@ from contextlib import contextmanager
 
 ACTIVE = ("running", "verifying", "publishing")
 NO_CHANGES = "the agent finished without changing anything"
-FINISHED = ("succeeded", "tests_failed", "no_changes", "failed", "timed_out", "stuck", "cancelled")
+FINISHED = ("succeeded", "tests_failed", "no_changes", "needs_input", "failed", "timed_out", "stuck", "cancelled")
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS jobs (
@@ -222,10 +222,10 @@ class Store:
             return job
 
         def summarise(group):
-            # Left out of the rates: cancelled jobs, and answers, which change nothing. So a coding job where
+            # Left out of the rates: cancelled jobs, questions to you, and answers, which change nothing. So a coding job where
             # the agent gave up without changing anything is not counted either; by_status shows how many.
             def counts_in(job):
-                return job["status"] in FINISHED and job["status"] != "cancelled" and (
+                return job["status"] in FINISHED and job["status"] not in ("cancelled", "needs_input") and (
                     job["status"] != "no_changes" or job["repair"])
 
             judged = [j for j in group if counts_in(j)]

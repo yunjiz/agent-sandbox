@@ -33,7 +33,7 @@ docker create --name agent-package-proxy --restart unless-stopped --memory 512m 
   -v "$PWD/proxy/packages.conf:/etc/nginx/nginx.conf:ro" \
   -v agent-package-cache:/cache nginx:alpine >/dev/null
 for net in agent-net agent-check-net; do
-  docker network connect --alias npm-registry --alias pypi $net agent-package-proxy
+  docker network connect --alias npm-registry --alias pypi --alias maven --alias goproxy --alias crates $net agent-package-proxy
 done
 docker start agent-package-proxy
 

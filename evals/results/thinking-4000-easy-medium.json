@@ -89,7 +89,7 @@
    }
   }
  },
- "disturbed": false,
+ "disturbed": true,
  "complete": true,
  "runs": [
   {
@@ -500,5 +500,6 @@
    "hidden_output": "",
    "patch": "diff --git a/slug.js b/slug.js\nindex b019e63..62b4f58 100644\n--- a/slug.js\n+++ b/slug.js\n@@ -1,13 +1,44 @@\n 'use strict';\n \n // Turns a title into a part of a web address: \"Hello, World!\" becomes \"hello-world\".\n-function slugify(text) {\n-  return text\n+// With maxLength, the slug is cut so it never exceeds that length, keeping\n+// whole words where possible; only if the first word alone is too long is it\n+// cut in the middle. The result never ends with a dash.\n+function slugify(text, maxLength) {\n+  if (\n+    maxLength !== undefined &&\n+    (typeof maxLength !== 'number' ||\n+      !Number.isInteger(maxLength) ||\n+      maxLength < 1)\n+  ) {\n+    throw new RangeError('maxLength must be an integer of at least 1');\n+  }\n+\n+  const slug = text\n     .normalize('NFKD')\n     .replace(/[\\u0300-\\u036f]/g, '')\n     .toLowerCase()\n     .replace(/[^a-z0-9]+/g, '-')\n     .replace(/^-+|-+$/g, '');\n+\n+  if (maxLength === undefined || slug.length <= maxLength) {\n+    return slug;\n+  }\n+\n+  const words = slug.split('-');\n+  const kept = [];\n+  for (const word of words) {\n+    const candidate = kept.concat(word).join('-');\n+    if (candidate.length > maxLength) {\n+      break;\n+    }\n+    kept.push(word);\n+  }\n+  if (kept.length === 0) {\n+    // The first word alone is longer than maxLength: cut inside that word.\n+    return words[0].slice(0, maxLength);\n+  }\n+  return kept.join('-');\n }\n \n module.exports = { slugify };\ndiff --git a/tests/slug.test.js b/tests/slug.test.js\nindex 024347f..b0c75fd 100644\n--- a/tests/slug.test.js\n+++ b/tests/slug.test.js\n@@ -5,3 +5,13 @@ const { slugify } = require('../slug');\n test('words are joined by dashes', () => assert.strictEqual(slugify('Hello,  World!'), 'hello-world'));\n test('accents are removed', () => assert.strictEqual(slugify('Crème Brûlée'), 'creme-brulee'));\n test('nothing usable', () => assert.strictEqual(slugify('--- !'), ''));\n+test('maxLength is optional', () => assert.strictEqual(slugify('Hello, World!'), 'hello-world'));\n+test('maxLength larger than the slug changes nothing', () => assert.strictEqual(slugify('Hello, World!', 100), 'hello-world'));\n+test('cut keeps whole words', () => assert.strictEqual(slugify('Hello brave new world', 11), 'hello-brave'));\n+test('cut never ends with a dash', () => assert.strictEqual(slugify('Hello, World!', 6), 'hello'));\n+test('only the first word is cut inside when it alone is too long', () => assert.strictEqual(slugify('Supercalifragilistic', 10), 'supercalif'));\n+test('exactly maxLength needs no cut inside a word', () => assert.strictEqual(slugify('Supercalifragilistic', 11), 'supercalifr'));\n+test('maxLength of 0 throws a RangeError', () => assert.throws(() => slugify('hi', 0), RangeError));\n+test('negative maxLength throws a RangeError', () => assert.throws(() => slugify('hi', -1), RangeError));\n+test('non-integer maxLength throws a RangeError', () => assert.throws(() => slugify('hi', 2.5), RangeError));\n+test('non-number maxLength throws a RangeError', () => assert.throws(() => slugify('hi', '5'), RangeError));\n"
   }
- ]
+ ],
+ "others_share": null
 }

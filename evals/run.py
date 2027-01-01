@@ -8,7 +8,8 @@
   evals/run.py --rejudge baseline            after a change to hidden tests: run them on the saved results again
 
 Start it with the project's Python (.venv/bin/python). It uses a dispatcher of its own, with its own queue and container
-names, so your live one is not touched. Send the live one no jobs meanwhile: they would share the model and distort the times.
+names, so your live one is not touched. Anything else that uses the model meanwhile makes the jobs slower, so that more of them
+run out of time. The results say how much of the model's work was for others.
 """
 import argparse
 import hashlib
@@ -16,6 +17,7 @@ import json
 import math
 import os
 import random
+import re
 import shutil
 import signal
 import socket
@@ -38,7 +40,10 @@ sys.path.insert(0, str(ROOT))
 from dispatcher.store import FINISHED  # noqa: E402
 
 PATCH_LIMIT = 100_000  # of a saved result
-LEVELS = ("easy", "medium", "hard")
+LEVELS = ("easy", "medium", "hard", "unclear")
+# What the agent hears if it asks something: the task's own answer if it has one, then only encouragement.
+NO_ANSWER = "Please decide that yourself, and do the task now."
+GO = "Yes, go ahead and do it now."
 # Applies the agent's changes to the starting code, adds the hidden tests, and runs them.
 JUDGE = """set -e
 cp -r /start /workspace/repo; cd /workspace/repo; git init -q .
@@ -69,7 +74,7 @@ def fingerprint(task, given_only=False):
 
     given_only: leaves out the hidden tests, so it changes only with what the agent gets to see.
     """
-    seen = hashlib.sha256(json.dumps([task[k] for k in ("task", "test_command", *([] if given_only else ["hidden_command"]))]).encode())
+    seen = hashlib.sha256(json.dumps([task[k] for k in ("task", "test_command", *(["answer"] if "answer" in task else []), *([] if given_only else ["hidden_command"]))]).encode())
     for folder in [task["repo"]] + ([] if given_only else [task["hidden"]]):
         for file in sorted(f for f in folder.rglob("*") if f.is_file() and "__pycache__" not in f.parts):
             seen.update(str(file.relative_to(folder)).encode() + b"\0" + file.read_bytes() + b"\0")
@@ -167,11 +172,13 @@ class Dispatcher:
         self.log.close()
 
 
-def measure(server, image, name, task, first):
-    """Everything worth knowing about one finished request, which may have needed several attempts."""
-    jobs = [first]
-    while jobs[-1]["repaired_by"]:
-        jobs.append(server.call(f"/jobs/{jobs[-1]['repaired_by']}"))
+def asks(job):
+    """Whether it answered with a question instead of doing the work. Read the summary to be sure."""
+    return job["status"] == "needs_input" or job["status"] == "no_changes" and "?" in (job["summary"] or "")
+
+
+def measure(server, image, name, task, jobs, replies):
+    """Everything worth knowing about one finished request, which may have needed several jobs."""
     last = jobs[-1]
     patch = server.folder / f"{last['id']}.patch"
     # The last job may have changed nothing, but its diff is always against the original code.
@@ -180,9 +187,8 @@ def measure(server, image, name, task, first):
     passed, output = judge(image, task, patch=patch, name=f"{server.instance}-judge-{last['id']}")
     total = lambda key: sum(j[key] or 0 for j in jobs)
     return {"task": name, "status": last["status"], "visible": last["status"] == "succeeded", "hidden": passed,
-            # Whether it answered with a question instead of doing the work. Read the summary to be sure.
-            "asked": last["status"] == "no_changes" and "?" in (last["summary"] or ""),
-            "attempts": len(jobs), "seconds": round(total("agent_seconds"), 1), "tool_calls": total("tool_calls"),
+            "asked": asks(jobs[0]), "question": jobs[0]["summary"][:3000] if asks(jobs[0]) else "", "replies": replies,
+            "attempts": len(jobs) - replies, "seconds": round(total("agent_seconds"), 1), "tool_calls": total("tool_calls"),
             "input_tokens": total("input_tokens"), "output_tokens": total("output_tokens"),
             "tests_note": last["tests_note"], "detail": last["detail"], "summary": (last["summary"] or "")[:3000],
             "hidden_output": "" if passed else output, "patch": patch.read_text()[:PATCH_LIMIT]}
@@ -191,6 +197,16 @@ def measure(server, image, name, task, first):
 def other_jobs(instance):
     """Containers of other dispatchers. They share the model, so times would mean little."""
     return [n for n in sh("docker", "ps", "--format", "{{.Names}}").split() if "-job-" in n and not n.startswith(instance)]
+
+
+def written():
+    """How many tokens the model server has written since it started, for anyone. None if it does not say."""
+    try:
+        with urllib.request.urlopen("http://127.0.0.1:8000/metrics", timeout=5) as r:
+            found = re.findall(r"(?m)^vllm:generation_tokens_total\{.*\} (\S+)$", r.read().decode())
+        return sum(float(n) for n in found) if found else None
+    except OSError:
+        return None
 
 
 def describe_setup(args, tasks, limits):
@@ -248,32 +264,41 @@ def run(args, tasks):
     if others := other_jobs("eval-none"):
         sys.exit(f"other jobs are running and would distort the times: {', '.join(others)}")
     limits = {**tomllib.loads((ROOT / "config.toml").read_text())["limits"], **dict(args.set), "max_running": args.parallel}
-    found = {"setup": describe_setup(args, tasks, limits), "disturbed": False, "complete": False, "runs": []}
+    found = {"setup": describe_setup(args, tasks, limits), "disturbed": False, "others_share": None, "complete": False, "runs": []}
     args.results.mkdir(parents=True, exist_ok=True)
     signal.signal(signal.SIGTERM, lambda *_: sys.exit("stopped"))
     server = None
     with tempfile.TemporaryDirectory(prefix="agent-evals-") as folder:
         try:
-            server = Dispatcher(Path(folder), tasks, args.image, limits)
+            server, before = Dispatcher(Path(folder), tasks, args.image, limits), written()
             # Round by round, so that a machine that gets slower does not count against single tasks.
-            waiting = {server.call("/jobs", {"repo": name, "task": task["task"].strip()})["id"]: name
+            waiting = {server.call("/jobs", {"repo": name, "task": task["task"].strip()})["id"]: (name, [], 0)
                        for _ in range(args.repeat) for name, task in tasks.items()}
             total = len(waiting)
             while waiting:
                 time.sleep(2)
                 found["disturbed"] = found["disturbed"] or bool(other_jobs(server.instance))
-                for job_id, name in list(waiting.items()):
-                    job = first = server.call(f"/jobs/{job_id}")
-                    while job["repaired_by"]:
-                        job = server.call(f"/jobs/{job['repaired_by']}")
-                    if job["status"] not in FINISHED:
+                for job_id, (name, earlier, replies) in list(waiting.items()):
+                    jobs = [server.call(f"/jobs/{job_id}")]
+                    while jobs[-1]["repaired_by"]:
+                        jobs.append(server.call(f"/jobs/{jobs[-1]['repaired_by']}"))
+                    if jobs[-1]["status"] not in FINISHED:
                         continue
                     del waiting[job_id]
-                    found["runs"].append(result := measure(server, args.image, name, tasks[name], first))
+                    jobs = earlier + jobs
+                    if asks(jobs[-1]) and replies < 2:
+                        said = GO if replies else tasks[name].get("answer", NO_ANSWER).strip()
+                        waiting[server.call("/jobs", {"task": said, "parent_id": jobs[-1]["id"]})["id"]] = (name, jobs, replies + 1)
+                        continue
+                    found["runs"].append(result := measure(server, args.image, name, tasks[name], jobs, replies))
                     save(target, found)
                     print(f"{len(found['runs'])}/{total} {name}: {result['status']}, hidden tests {'pass' if result['hidden'] else 'FAIL'}, "
-                          f"{result['seconds']:.0f} s, {result['attempts']} attempt(s)", flush=True)
+                          f"{result['seconds']:.0f} s, {result['attempts']} attempt(s){', after a question' if result['asked'] else ''}", flush=True)
             found["complete"] = True
+            if before is not None and (after := written()) is not None and after > before:
+                # Ours are counted a little low, as a step that was cut off is not in them.
+                found["others_share"] = round(max(0, 1 - sum(r["output_tokens"] for r in found["runs"]) / (after - before)), 2)
+                found["disturbed"] = found["disturbed"] or found["others_share"] > 0.15
             save(target, found)
         finally:
             if server:
@@ -295,7 +320,8 @@ def summary(found):
     if not found["complete"]:
         lines.append("\n**Not complete:** the run was stopped, or is still going.")
     if found["disturbed"]:
-        lines.append("\n**Other jobs ran at the same time, so the times are not reliable.**")
+        share = f" {found['others_share']:.0%} of what it wrote was for them." if found.get("others_share") else ""
+        lines.append(f"\n**Others used the model at the same time.{share} So jobs took longer, and more of them ran out of time.**")
     row = lambda name, some: (f"| {name} | {sum(r['hidden'] for r in some)} of {len(some)} | {sum(r['visible'] for r in some)} of {len(some)} | "
                               f"{sum(r['visible'] and not r['hidden'] for r in some)} | {sum(r['attempts'] > 1 for r in some)} | {sum(r['asked'] for r in some)} | "
                               f"{middle(some, 'seconds'):.0f} s | {middle(some, 'output_tokens'):,.0f} | {middle(some, 'tool_calls'):.0f} |")
@@ -308,7 +334,7 @@ def summary(found):
               "", "| Task | " + head[0], "|---|" + head[1],
               *(row(f"{n} ({level[n]}{', vague' if n in vague else ''})", some) for n in sorted(level, key=lambda n: (LEVELS.index(level[n]), n))
                 if (some := [r for r in runs if r["task"] == n])),
-              "", "Time, tokens and tool calls are medians per request, repairs included. Time is the agent's own, without waiting and checks."]
+              "", "Time, tokens and tool calls are medians per request, repairs and answered questions included. Time is the agent's own, without waiting and checks."]
     return "\n".join(lines) + "\n"
 
 
@@ -345,7 +371,7 @@ def compare(a, b):
             lines.append(f"NOTE: the {key} differ too: {a['setup'][key]} and {b['setup'][key]}")
     for name, x in (("A", a), ("B", b)):
         if x["disturbed"]:
-            lines.append(f"NOTE: other jobs ran during {name}, so its times are not reliable.")
+            lines.append(f"NOTE: others used the model during {name}, so its times are not reliable, and more jobs may have run out of time.")
         if not x["complete"]:
             lines.append(f"NOTE: {name} is not complete.")
     fewest = min(sum(r["task"] == n for r in x["runs"]) for x in (a, b) for n in tasks)
