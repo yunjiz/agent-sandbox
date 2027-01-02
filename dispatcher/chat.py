@@ -299,13 +299,19 @@ class Chat:
 
     async def _in_repos(self, text, kind, default, talks):
         """Starts a job in every repo that a message asks for, or goes on with this chat's work there."""
+        # Only the repos that this can be about, so that the model cannot pick one just because its name fits.
+        choices = {n: self.c.repos[n] for n in [*split.named(self.c.repos, text), *talks, default] if n in self.c.repos}
         try:
-            parts, missing = await split.split(self.c.model_url, self.c.repos, text, default,
+            parts, missing = await split.split(self.c.model_url, choices, text, default,
                                                [(r, github.heading(self.store.request(j))) for r, j in talks.items()])
         except split.Unclear:
             yield "Nothing was started, because I could not tell which repo you mean. Please start with `/repo <name>`."
             return
-        jobs, notes = [], [f"I have no repo called {fence_inline(m)}, so that part was not started." for m in missing]
+        jobs, notes = [], []
+        for m in missing:
+            known = split.find(self.c.repos, m)
+            notes.append(f"I was not sure that you mean the repo {fence_inline(known)}, so that part was not started. If you do, write its full name."
+                         if known else f"I have no repo called {fence_inline(m)}, so that part was not started.")
         for repo, part in parts.items():
             earlier = talks.get(repo)
             part = (text if len(parts) == 1 and not missing else part)[:50_000]  # with only one repo, your message as you wrote it
