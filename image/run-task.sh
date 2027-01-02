@@ -35,9 +35,13 @@ if [ "${MODE:-code}" = plan ]; then
 else
   { cat /usr/local/share/agent-instructions.md
     [ "${ASK:-}" != 1 ] || cat /usr/local/share/agent-ask.md
-    printf '\nThe check runs these commands from the top folder of the repo:\n```\n'
-    [ -z "${SETUP_CMD:-}" ] || printf '%s\n' "$SETUP_CMD"
-    printf '%s\n```\n' "${TEST_CMD:-}"
+    if [ -n "${TEST_CMD:-}" ]; then
+      printf '\nThe check runs these commands from the top folder of the repo:\n```\n'
+      [ -z "${SETUP_CMD:-}" ] || printf '%s\n' "$SETUP_CMD"
+      printf '%s\n```\n' "$TEST_CMD"
+    else
+      printf '\nNobody has set up a check for this repo. Find out how its tests are run, for example in its README or CI settings, and run them yourself.\n'
+    fi
     [ "${SEARCH:-}" != 1 ] || cat /usr/local/share/agent-web.md
     printf '\nFor the user it is now %s. The clock in this sandbox uses UTC.\n' "${NOW:-the same time}"
   } >~/.config/opencode/AGENTS.md

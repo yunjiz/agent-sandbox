@@ -124,6 +124,19 @@ Each project lives in `projects/<name>/`. Agents get their rules from the templa
 `check.sh` tests only the projects a job changed. A new project has no earlier tests to protect it, so
 `own_tests = "required"` makes the job fail unless the agent wrote tests and they pass.
 
+### Work in several repos
+One message can ask for work in more than one repo: "fix the login bug in webshop, meanwhile add a --json option to tools". The
+model splits it, and each repo gets its own job, sandbox and pull request. They run at the same time and do not see each other's
+work. To go on with one of them, name it: `webshop: also log the failures`. Without a name, `status`, `diff` and `cancel` are about all.
+
+To let jobs change any of your GitHub repos, set this at the top of `config.local.toml` and restart:
+```toml
+more_repos = ["your-name/*"]     # or single ones: "your-name/webshop"
+```
+Your GitHub token must have access to them as well: edit it at https://github.com/settings/personal-access-tokens. These repos need
+no section of their own, but nothing is tested here then, so their pull requests are drafts that wait for the repo's own CI and for you.
+Add a section with a `test_command` for the repos you use often.
+
 ### Open WebUI
 Turn it on in `config.local.toml`, then restart the dispatcher:
 ```toml
@@ -200,6 +213,7 @@ The check never gets this access, so tests that need a live website will fail th
 | `image/languages/` | Settings that make Maven, Gradle and Cargo use those mirrors |
 | `proxy/internet.py` | Optional access to websites, per job |
 | `dispatcher/chat.py` | Makes jobs available as a chat model |
+| `dispatcher/split.py` | Which repos a message is about, and what to do in each |
 | `dispatcher/admin.py`, `dispatcher/static/` | The admin page: signing in, what it shows, and the page itself |
 | `image/run-task.sh` | What happens inside a sandbox |
 | `image/run-review.sh` | The same for a review: find problems, then try to disprove them |

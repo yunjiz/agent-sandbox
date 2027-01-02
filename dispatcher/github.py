@@ -92,8 +92,9 @@ def describe(job, test_command, passed):
     # If it passed although the old tests fail, that was with the agent's version of them.
     result = ("The original tests pass" if passed and not job["old_tests_failed"] else
               "**The original tests FAIL.** The tests as changed by the agent pass" if passed else "**The tests FAIL**")
-    parts.append(f"- {result} "
-                 f"in a clean sandbox: `{test_command.replace('`', chr(39))}`")
+    if test_command:  # without one, a warning says that nothing was tested
+        parts.append(f"- {result} "
+                     f"in a clean sandbox: `{test_command.replace('`', chr(39))}`")
     if job["repair"]:
         parts.append(f"- It took {job['repair'] + 1} attempts: after each failed check, the agent got the test output and tried again")
     parts += [f"- ⚠️ {fence_inline(w)}" for w in [job["tests_note"], *job["warnings"]] if w]
@@ -190,6 +191,26 @@ class GitHub:
             await self._git(copy, "symbolic-ref", "HEAD", f"refs/heads/{branch}")
             await self._git(copy, "bundle", "create", "-q", str(bundle), "HEAD", f"refs/heads/{branch}")
             return await self._git(copy, "rev-parse", "HEAD")
+
+    def repos(self):
+        """All repos that you can change, as far as this token can see them."""
+        found, page = [], 1
+        while page <= 10:
+            some = self.request("GET", f"/user/repos?per_page=100&page={page}")
+            found += [{"name": r["full_name"], "branch": r["default_branch"], "about": " ".join(clean(r.get("description")).split())}
+                      for r in some if (r.get("permissions") or {}).get("push") and not r.get("archived")]
+            if len(some) < 100:
+                break
+            page += 1
+        return found
+
+    async def check_access(self, repo, job_id):
+        """Raises an error if the token may not push to a repo. Sends nothing."""
+        try:
+            await self._git(self._copy(repo), "push", "-q", "--dry-run", f"{self.web}/{repo}.git", f"HEAD:refs/heads/agent/{job_id}")
+        except GitHubError as e:
+            raise GitHubError(f"your GitHub token may not change {repo}. Give it access at "
+                              f"https://github.com/settings/personal-access-tokens ({str(e)[:200]})") from None
 
     async def pull(self, repo, number):
         return await asyncio.to_thread(self.request, "GET", f"/repos/{repo}/pulls/{number}")

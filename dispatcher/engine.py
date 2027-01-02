@@ -17,7 +17,7 @@ import urllib.request
 from pathlib import Path
 
 from . import github, results, review
-from .config import SEARCH_SITE, Config
+from .config import SEARCH_SITE, Config, Repo
 from .store import NO_CHANGES, Store, pr_number
 
 log = logging.getLogger("dispatcher")
@@ -82,6 +82,9 @@ fi
 
 
 MAX_REBOOTS = 5       # after that, a job is given up: it may be what brings the computer down
+LOOK_FOR_REPOS_S = 600
+NOT_TESTED = ("Nothing was tested here, because this repo has no test_command in the config. Wait for its own CI, "
+              "and read the changes with more care.")
 PAUSED = "paused; ./agentctl resume lets jobs start again"
 LOST = ("lost", None)  # not a status: the sandbox was cut off, so the job goes on in a new one
 
@@ -117,6 +120,8 @@ class Engine:
         self.store = Store(config.data_dir / "jobs.db")
         self.reviews = review.Reviews(self)
         self.tasks: dict[str, asyncio.Task] = {}
+        self.repos_looked, self.looking_for_repos = -1e9, asyncio.Lock()
+        self._use_found(self._saved_repos())
         self.waiting_reason = None
         self._wake = asyncio.Event()
         self._loop_task = None
@@ -124,13 +129,14 @@ class Engine:
     # ---- lifecycle ----
 
     async def start(self):
+        self._repos_task = asyncio.create_task(self.find_repos())
         for job in self.store.active():
             await self._recover(job)
         self._loop_task = asyncio.create_task(self._schedule())
 
     async def stop(self):
         """Stops supervising. Sandboxes keep running and are picked up on restart."""
-        tasks = [self._loop_task, *self.tasks.values()]
+        tasks = [self._loop_task, self._repos_task, *self.tasks.values()]
         for t in tasks:
             t.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
@@ -171,6 +177,50 @@ class Engine:
         if state.strip() == b"stopping":
             log.info("the computer is shutting down")
             await asyncio.sleep(600)
+
+    # ---- repos that are not in the config ----
+
+    def _saved_repos(self):
+        """What we found last time, so that unfinished jobs can go on after a restart without asking GitHub first."""
+        try:
+            return json.loads((self.c.data_dir / "found-repos.json").read_text())
+        except (OSError, ValueError):
+            return []
+
+    def _use_found(self, found):
+        """Adds these repos to the ones from the config, as if each had a section with nothing but its name."""
+        own = {r.github.lower() for r in self.c.repos.values() if r.github and not r.found}
+        allowed = [p.lower() for p in self.c.more_repos]
+        new = {}
+        for r in found:
+            name = str(r.get("name", ""))
+            if name.lower() in own or not {name.lower(), name.lower().split("/")[0] + "/*"} & set(allowed):
+                continue
+            try:
+                new[name] = Repo(test_command="", github=name, branch=r["branch"], about=str(r.get("about") or "")[:200], found=True)
+            except (ValueError, KeyError, TypeError):
+                continue  # say a branch name that we do not accept
+        for name in [n for n, r in self.c.repos.items() if r.found and n not in new]:
+            del self.c.repos[name]
+        self.c.repos.update(new)
+
+    async def find_repos(self):
+        """Looks up which of your GitHub repos more_repos allows. The token must also have been given access to them."""
+        if not self.c.more_repos:
+            return
+        async with self.looking_for_repos:
+            if time.monotonic() - self.repos_looked < LOOK_FOR_REPOS_S:
+                return
+            try:
+                if not self.github.token():
+                    return
+                found = await asyncio.to_thread(self.github.repos)
+                self._use_found(found)
+                (self.c.data_dir / "found-repos.json").write_text(json.dumps(found))
+                self.repos_looked = time.monotonic()
+            except Exception as e:  # then we go on with those we know
+                log.warning("could not look for repos on GitHub: %s", e)
+                self.repos_looked = time.monotonic() - LOOK_FOR_REPOS_S + 30
 
     # ---- used by the API ----
 
@@ -449,6 +499,8 @@ class Engine:
             return
         if repo.github:
             base = await self.github.prepare(repo.github, repo.branch, bundle)
+            if repo.found:  # GitHub also lists repos that the token may only read. Better to know that before the work
+                await self.github.check_access(repo.github, job["id"])
             (folder / "base").write_text(base)
         else:
             _, branch = await self._exec("git", "-C", str(repo.path), "branch", "--show-current")
@@ -654,7 +706,11 @@ class Engine:
                "SETUP_CMD": repo.setup_command, "RUNNERS": "\n".join(runners), "SETUP_TIMEOUT": self.c.setup_timeout_s}
         # Only repos that need packages get a network here, and it reaches nothing else.
         net = self.c.check_network if repo.setup_command else "none"
-        code, out, timed_out = await self._check(job, folder, VERIFY, env, 100_000, tail=True, network=net)
+        if repo.test_command:
+            code, out, timed_out = await self._check(job, folder, VERIFY, env, 100_000, tail=True, network=net)
+        else:
+            code, out, timed_out = 0, NOT_TESTED.encode(), False
+            warn(NOT_TESTED)
         (folder / "tests.log").write_bytes(out)
         shown, changed = out, edited or deleted
         # 91: the setup failed. 125: docker itself did. Neither says anything about the tests.
