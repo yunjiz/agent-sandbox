@@ -1,4 +1,5 @@
 # Agent sandbox
+test
 [![Tests](https://github.com/yunjiz/agent-sandbox/actions/workflows/tests.yml/badge.svg)](https://github.com/yunjiz/agent-sandbox/actions/workflows/tests.yml)
 
 Sends coding tasks to OpenCode and a local Qwen4 model. Every job runs in its own
