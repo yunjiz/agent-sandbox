@@ -169,7 +169,7 @@ Agents often report success, and sometimes they are wrong. The dispatcher theref
 When the tests fail, the agent gets the end of their output and tries again in a new sandbox, with the same conversation and code. This happens at most twice per request (`max_repairs`).
 
 - **The check stays the same.** Each attempt is compared with the original code. If neither the original nor the changed tests pass, the agent sees both results.
-- **Only a passing result becomes a pull request.** It appears as one commit, named after your request.
+- **Only a passing result becomes a pull request.** It appears as one commit. The agent names it after what it changed, in the last line of its answer (`PR title: ...`). Without that line, your request is the name. The name is untrusted, so whatever GitHub would act on, such as `#12`, `@people` or `[skip ci]`, is taken apart. If you answered a question or approved a plan, the pull request and the reviewer get your first request too, not only "1" or "go".
 - **Some failures are not repaired:** tests that never finish, failed package setup, cancelled jobs, and an agent that changes nothing more.
 - **Two success rates.** `agentctl stats` counts each job, and also each request, which succeeds if its last attempt does.
 
@@ -347,6 +347,7 @@ Planning began on December 29, 2026. The system was built on December 30 as a ba
 | Thinking limit | At most 4,000 tokens of thinking per step in coding jobs, measured | 269 |
 | Asking first | Questions to the user, `/plan`, unclear evaluation tasks | 288 |
 | Languages | Go, Rust, Java, C and C++, with their package sites | 294 |
+| Titles | The agent names its pull requests | 315 |
 
 ### Problems found along the way
 
@@ -362,7 +363,7 @@ Planning began on December 29, 2026. The system was built on December 30 as a ba
 
 ## 13. Tests and results
 
-**294 automated tests** run in about two minutes. Most start a real dispatcher and real containers, but replace the AI with a scripted agent that behaves badly on demand: it lies, cheats on tests, hangs, floods the disk, forges results or crashes. That makes failures repeatable, which a real model would not. GitHub is replaced by a stand-in.
+**315 automated tests** run in about two minutes. Most start a real dispatcher and real containers, but replace the AI with a scripted agent that behaves badly on demand: it lies, cheats on tests, hangs, floods the disk, forges results or crashes. That makes failures repeatable, which a real model would not. GitHub is replaced by a stand-in.
 
 GitHub Actions runs all of them for every pull request, on GitHub's own machines and without any secrets.
 
@@ -370,10 +371,10 @@ GitHub Actions runs all of them for every pull request, on GitHub's own machines
 |---|---|---|
 | test_dispatcher.py | 32 | Job endings, limits, cancelling, restarts, API rules |
 | test_internet.py | 22 | Private addresses, allowlist tricks, expired access |
-| test_github.py | 27 | Pull requests, follow-ups, drafts, retries, blocked workflow changes |
+| test_github.py | 47 | Pull requests, follow-ups, drafts, retries, blocked workflow changes |
 | test_monorepo.py | 8 | New projects, protected check script |
 | test_chat.py | 7 | Replies that continue a job, hidden requests, separate keys |
-| test_repair.py | 22 | Repairs that work, give up, are cancelled or survive a restart |
+| test_repair.py | 23 | Repairs that work, give up, are cancelled or survive a restart |
 | test_threads.py | 13 | Older databases, linked jobs, continued conversations and work, unsafe session files |
 | test_review.py | 58 | Findings that are kept or dropped, time limits, new commits, posting once, hostile answers, links, fixing |
 | test_shutdown.py | 36 | Reboots in every stage, fake checkpoints, pausing, updating, secrets, copies of the queue |

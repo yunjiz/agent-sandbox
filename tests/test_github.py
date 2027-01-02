@@ -13,7 +13,7 @@ import pytest
 
 from test_dispatcher import Server, sh
 
-from dispatcher import github
+from dispatcher import github, results
 from dispatcher.config import Repo
 
 
@@ -224,6 +224,42 @@ def test_mistakes_in_settings_are_caught(settings):
 
 def test_long_titles_are_shortened():
     assert len(github.title("x " * 200)) <= 70
+
+
+def test_the_agent_names_its_change(hub):
+    first = hub.server.wait(hub.server.submit("titled Add a [skip ci] base converter for @someone, fixes #1"))
+    [pull] = hub.fake.pulls
+    assert pull["title"] == "Add a skip ci base converter for someone, fixes 1", first
+    assert log(hub, pull["head"])[0] == pull["title"]
+    assert first["summary"] == "all done" and "PR title" not in pull["body"].split("## Checks")[1]
+
+
+def test_a_reply_is_not_the_title(hub):
+    asked = hub.server.wait(hub.server.submit("ask me"))
+    done = follow(hub, asked, "answer 1")
+    assert done["status"] == "succeeded"
+    [pull] = hub.fake.pulls
+    assert pull["title"] == "ask me" and "```text\nask me\n\nanswer 1\n```" in pull["body"]
+    review = hub.server.wait(hub.server.call("/reviews", {"target": done["id"]})["id"])
+    told = hub.server.folder / f"data/jobs/{review['id']}/attempt-1/in/request.txt"
+    assert told.read_text() == "ask me\n\nanswer 1\n", "the reviewer knows what was asked for as well"
+
+
+@pytest.mark.parametrize("name, shown", [
+    (None, "the task"), ("", "the task"), ("[]", "the task"), ("x" * 500, "x" * 67 + "..."), ("Support C# and C++", "Support C# and C++"),
+    ("Fixes https://github.com/a/b/issues/1", "Fixes https github.com/a/b/issues/1"), ("Close GH-12, a/b#3", "Close 12, a/b 3"),
+    ("Add\u202e x\u200b\x00\ny", "Add x y"), ("Use ghp_" + "a" * 36, "Use removed: a GitHub token")])
+def test_titles_from_the_agent_do_nothing(name, shown):
+    assert github.heading({"title": name, "task": "the task\nmore"}) == shown
+
+
+@pytest.mark.parametrize("text, parts", [
+    (None, (None, None)), ("done", ("done", None)), ("PR title: Add x", (None, "Add x")), ("done\n\n`PR title: Add x`\n", ("done", "Add x")),
+    ("done\n**PR title:** Add x", ("done", "Add x")), ("done\n**PR title**: Add x", ("done", "Add x")), ("done\nPR title:", ("done", None)),
+    ("PR title: Fix `__init__`", (None, "Fix __init__")),
+    ("PR title: Add x\nmore", ("PR title: Add x\nmore", None))])
+def test_the_title_is_the_last_line(text, parts):
+    assert results.split_title(text) == parts
 
 
 def follow(hub, parent, task):

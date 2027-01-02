@@ -20,8 +20,8 @@ echo "$t" >>$memory
 tries=$(grep -c '^The tests failed after' $memory)
 case "$t" in
   "The tests failed after"*) step
-            case "$(grep -m1 '^heals\|^gives up' $memory)" in
-              heals) echo fixed >app.txt;;
+            case "$(grep -m1 '^heals\|^gives up\|^titled heals' $memory)" in
+              heals|"titled heals") echo fixed >app.txt; say "fixed\n\nPR title: Repair it";;
               "heals late") echo "$tries" >>b.txt; if [ "$tries" -ge 2 ]; then echo fixed >app.txt; fi;;
               "heals by updating") echo 'grep -q new app.txt' >tests/check.sh;;
               "gives up") say "the tests are wrong";;
@@ -40,6 +40,8 @@ case "$t" in
   good)    echo fixed >app.txt; step; say "all done";;
   slowgood*) for i in 1 2 3 4 5 6; do step; sleep 1; done; echo fixed >app.txt;;
   slowmore) for i in 1 2 3 4 5 6; do step; sleep 1; done; echo "$t" >>b.txt;;
+  "titled heals") echo wrong >app.txt; step; say 'done\n\n**PR title:** Make the app work';;
+  titled*)  echo fixed >app.txt; step; say "all done\n\nPR title: ${t#titled }";;
   branch)   git checkout -q -b elsewhere; echo fixed >app.txt; git commit -qam x; step;;
   lie)      echo wrong >app.txt; step; say "all tests pass";;
   cheat)    echo 'exit 0' >tests/check.sh; echo 'x' >tests/extra; echo 'x' >conftest.py; step;;

@@ -362,6 +362,9 @@ class Engine:
         if ending == LOST:
             await self._hold_if_shutting_down()
         seen = results.parse_events(results.read_untrusted(folder / "out/events.jsonl", 20_000_000))
+        if job["kind"] == "code":
+            seen["summary"], title = results.split_title(seen["summary"])
+            self.store.update(job_id, title=title)
         self.store.update(job_id, agent_seconds=round(time.time() - job["started_at"], 1),
                           **{k: seen[k] for k in ("summary", "steps", "tool_calls", "input_tokens", "output_tokens")})
         if ending:
@@ -700,7 +703,7 @@ class Engine:
         self.publishing.add(job_id)
         try:
             # An automatic repair is published as what you asked for, not as "the tests failed".
-            job = {**job, "task": self.store.request(job)["task"]}
+            job = {**job, "task": self.store.asked(job), "title": self.store.request(job)["title"] or job["title"]}
             if not repo or not repo.github:
                 raise github.GitHubError("this repo has no github setting in config.toml")
             if not (folder / "base").exists():

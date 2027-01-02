@@ -311,7 +311,7 @@ class Reviews:
         if coder and coder["tests_note"]:  # from our own check, not from the coding agent
             (folder / "in/tests.txt").write_text(clean(coder["tests_note"]) + "\n")
         if coder:  # what you asked for, but not what the coding agent said about its own work
-            asked = [self.store.request(j)["task"] for j in self.store.thread(job["thread_id"])
+            asked = [self.store.asked(j) for j in self.store.thread(job["thread_id"])
                      if j["kind"] == "code" and j["pr_number"] == job["pr_number"] and j["created_at"] <= job["created_at"]]
             asked = [title(t) if t.startswith("Fix review finding") else t[:4000] for t in asked]
         else:
