@@ -207,7 +207,7 @@ A follow-up is a new job in a new sandbox, linked to the one before it. It gets 
 A passing test only proves what the test checks. So a second agent looks at each new pull request, as a separate job.
 
 1. **Prepare.** The dispatcher fetches the pull request and lists its changes. The reviewer gets the code, the changes, what you asked for and which existing tests were changed, but not the coding agent's conversation or summary, which could talk it into agreeing.
-2. **Find.** It reads the change and tries difficult input. Each finding needs a file, a line and a concrete example of what goes wrong.
+2. **Find.** It reads the change, and tries a small example where it suspects a problem. It does not run the repo's tests: the check has done that, and so does CI. Each finding needs a file, a line and a concrete example of what goes wrong.
 3. **Disprove.** A new conversation gets the list and tries to show that each finding is wrong. Disproved ones are dropped. Those it could not get to are kept, but marked "not double-checked".
 4. **Check the answer.** The dispatcher drops findings about files that do not exist, keeps the ten most severe, and works out itself which lines GitHub can attach a comment to.
 5. **Show and post.** One GitHub review of the kind "comment", which neither approves nor blocks. A hidden marker makes posting safe to repeat.

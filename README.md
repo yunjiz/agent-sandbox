@@ -79,8 +79,8 @@ repo, so workflows triggered by pushes or pull requests run the agent's code wit
 Remove the secrets or limit those workflows first.
 
 ### Reviews
-A second agent reviews every new pull request once. It never sees the coding agent's conversation, tries the code
-out, and then tries to disprove its own findings. What survives is posted on the pull request, with an example of what
+A second agent reviews every new pull request once. It never sees the coding agent's conversation, looks for what tests
+miss, and then tries to disprove its own findings. It does not run the tests: the check and your CI do that. What survives is posted on the pull request, with an example of what
 goes wrong. A review never blocks, approves, merges or fixes anything: you decide.
 
 | In the chat | On the command line | What it does |

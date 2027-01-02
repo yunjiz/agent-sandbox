@@ -42,7 +42,6 @@ ask() {  # ask <prompt file> <result file> <its list> <until>: a new conversatio
   local prompt minutes=$((($4 - $(date +%s) + 30) / 60))
   prompt=$(cat "$1")$'\n\n'"You have about $((minutes > 0 ? minutes : 1)) minutes."
   [ -z "${NOTE:-}" ] || prompt+=$'\n\n'"The user also said: $NOTE"
-  [ -z "${TEST_CMD:-}" ] || prompt+=$'\n\n'"The repo's own tests run with: $TEST_CMD"
   session=
   say "$4" "$prompt" || return
   usable "$2" "$3" || say "$4" "$2 is missing or is not valid JSON of the form {\"$3\": [...]}. Write it now."
@@ -54,7 +53,7 @@ code=$?
 if [ $code = 124 ]; then
   cut=true
   usable /workspace/findings.json findings || say $write_until "Your time is up. Do not look any further. Write what you have found \
-so far to /workspace/findings.json now, as {\"findings\": [...]}. Leave out what you have not seen fail."
+so far to /workspace/findings.json now, as {\"findings\": [...]}. Leave out what you are not sure of."
 fi
 if usable /workspace/findings.json findings; then
   code=0

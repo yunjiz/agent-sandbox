@@ -2,7 +2,7 @@
 Another reviewer looked at a pull request and listed problems in `/workspace/candidates.json`. Some may be wrong. Try to disprove each one. You are in a copy of the repo, on the newest commit of the pull request. Git shows the original code as `origin/main-before`.
 
 - `/in/changes.patch` is the whole change, and `/in/request.txt` says what it is meant to do.
-- For each finding, read the code it names and try the failure example yourself. Do not trust the description.
+- For each finding, read the code it names and try the failure example yourself, or follow it through the code if it cannot run here. Do not trust the description. Do not run the repo's tests and do not install anything.
 - A finding is `wrong` if the example does not fail as described, if the original code already failed in the same way in the same place, if the behaviour is what the request asked for, if it is only about style, or if you cannot show that it is true.
 - Otherwise it is `confirmed`. Correct its severity if needed: `high` means wrong results, lost data or a security hole in normal use, `medium` means it fails in realistic special cases or important behaviour has no test, `low` means hard to maintain.
 - New code that repeats a weakness found elsewhere in the old code is still a problem of this change, so that alone does not make a finding `wrong`.
