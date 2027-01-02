@@ -197,7 +197,8 @@ class GitHub:
         found, page = [], 1
         while page <= 10:
             some = self.request("GET", f"/user/repos?per_page=100&page={page}")
-            found += [{"name": r["full_name"], "branch": r["default_branch"], "about": " ".join(clean(r.get("description")).split())}
+            found += [{"name": r["full_name"], "branch": r["default_branch"], "about": " ".join(clean(r.get("description")).split()),
+                       "fork": bool(r.get("fork"))}
                       for r in some if (r.get("permissions") or {}).get("push") and not r.get("archived")]
             if len(some) < 100:
                 break

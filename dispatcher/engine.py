@@ -194,7 +194,9 @@ class Engine:
         new = {}
         for r in found:
             name = str(r.get("name", ""))
-            if name.lower() in own or not {name.lower(), name.lower().split("/")[0] + "/*"} & set(allowed):
+            # "you/*" leaves out forks: they are rarely what you mean, and often have names such as "go".
+            wanted = {name.lower()} if r.get("fork") else {name.lower(), name.lower().split("/")[0] + "/*"}
+            if name.lower() in own or not wanted & set(allowed):
                 continue
             try:
                 new[name] = Repo(test_command="", github=name, branch=r["branch"], about=str(r.get("about") or "")[:200], found=True)

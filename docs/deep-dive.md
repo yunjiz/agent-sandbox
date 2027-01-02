@@ -267,9 +267,10 @@ Closing the chat does not stop a job. The commands are `status`, `diff`, `log`, 
 A job has one repo, one sandbox, one check and one pull request. "Fix this in A, meanwhile build that in B" therefore becomes two jobs (`dispatcher/split.py`).
 
 - **Who splits it.** If a message names a repo other than the current one, the dispatcher asks the model which repos are meant and what belongs to each. This takes about two seconds and needs no sandbox. Without such a name, nothing changes and no model is asked.
-- **Only your words count.** The model sees your message, the names and descriptions of your repos and what this chat is working on, but nothing from inside a repo. So a web page or a file that tricks an agent cannot start work in another repo.
+- **Only your words count.** The model sees your message, the names and descriptions of the repos it may be about and what this chat is working on, but nothing from inside a repo. So a web page or a file that tricks an agent cannot start work in another repo.
 - **Each pull request shows only its own part.** Otherwise the one in a public repo could tell what you do in a private one.
-- **Which repos.** Those with a section in the config, and those that `more_repos` allows and GitHub lists for the token. GitHub also lists repos that the token may only read, so a job checks first whether it could push.
+- **Which repos.** Those with a section in the config, and those that `more_repos` allows and GitHub lists for the token. GitHub also lists repos that the token may only read, so a job checks first whether it could push. `you/*` leaves out forks.
+- **Names that are ordinary words.** With repos called `go` and `misc`, 2 of 7 ordinary requests went to the wrong one at first. Now a one-word name counts only in a clear form (`you/go`, `go: ...`, "the go repo"), and the model may choose only from repos that the message or the chat names, and the default.
 - **Without a test command** nothing can be checked here, so the pull request is a draft and says so.
 - **Limits.** The jobs run at the same time, so one cannot use the other's new code. For that, wait for the first and then ask for the second.
 - **After a review by link,** "fix that" is about the reviewed pull request, and anything else goes on with the earlier work in the chat.
@@ -376,7 +377,7 @@ Planning began on December 29, 2026. The system was built on December 30 as a ba
 | Languages | Go, Rust, Java, C and C++, with their package sites | 294 |
 | Titles | The agent names its pull requests | 315 |
 | Admin page | See, start, stop and answer jobs in a browser | 331 |
-| Several repos | One message, a job and a pull request in each repo | 360 |
+| Several repos | One message, a job and a pull request in each repo | 368 |
 
 ### Problems found along the way
 
@@ -392,7 +393,7 @@ Planning began on December 29, 2026. The system was built on December 30 as a ba
 
 ## 13. Tests and results
 
-**360 automated tests** run in about two minutes. Most start a real dispatcher and real containers, but replace the AI with a scripted agent that behaves badly on demand: it lies, cheats on tests, hangs, floods the disk, forges results or crashes. That makes failures repeatable, which a real model would not. GitHub is replaced by a stand-in.
+**368 automated tests** run in about two minutes. Most start a real dispatcher and real containers, but replace the AI with a scripted agent that behaves badly on demand: it lies, cheats on tests, hangs, floods the disk, forges results or crashes. That makes failures repeatable, which a real model would not. GitHub is replaced by a stand-in.
 
 GitHub Actions runs all of them for every pull request, on GitHub's own machines and without any secrets.
 
@@ -411,7 +412,7 @@ GitHub Actions runs all of them for every pull request, on GitHub's own machines
 | test_evals.py | 20 | Hidden tests that need the work and accept a solution, measuring, comparing |
 | test_web.py | 23 | Web access, questions, hostile answers |
 | test_admin.py | 16 | Signing in, other websites, every action twice, hostile text, token expiry. The page itself is tried by hand in a browser |
-| test_repos.py | 29 | Which repos may be used, splitting a message, going on with one, useless answers from the model |
+| test_repos.py | 37 | Which repos may be used, splitting a message, going on with one, useless answers from the model |
 | test_packages.py | 11 | Installs work in every language, and 19 ways around the mirrors do not |
 
 ### The evaluation set

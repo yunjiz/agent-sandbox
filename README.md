@@ -134,7 +134,8 @@ To let jobs change any of your GitHub repos, set this at the top of `config.loca
 more_repos = ["your-name/*"]     # or single ones: "your-name/webshop"
 ```
 Your GitHub token must have access to them as well: edit it at https://github.com/settings/personal-access-tokens. These repos need
-no section of their own, but nothing is tested here then, so their pull requests are drafts that wait for the repo's own CI and for you.
+no section of their own. Forks are left out unless you list them by name, and a one-word name needs a clear form, such as
+`you/go`, `go: ...` or "the go repo". Nothing is tested here for them, so their pull requests are drafts that wait for the repo's own CI and for you.
 Add a section with a `test_command` for the repos you use often.
 
 ### Open WebUI

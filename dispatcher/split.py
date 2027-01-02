@@ -52,9 +52,17 @@ def find(repos, called):
 
 
 def named(repos, text):
-    """The repos that a text mentions, in any of these ways."""
-    return [n for n, r in repos.items()
-            if any(re.search(rf"(?<![\w-]){re.escape(called)}(?![\w-])", text, re.I) for called in names(n, r))]
+    """The repos that a text mentions, in any of these ways.
+
+    Repos that are not in the config may be called "go" or "tips". Such a single word counts only as "owner/go", "the go
+    repo" or "repo go".
+    """
+    def mentions(called, repo):
+        word = rf"(?<![\w-]){re.escape(called)}(?![\w-])"
+        if repo.found and re.fullmatch(r"[a-z]+", called):
+            word = rf"{word}[`'\"]?\s+repo(?:sitory)?\b|\brepo(?:sitory)?\s+[`'\"]?{word}"
+        return re.search(word, text, re.I)
+    return [n for n, r in repos.items() if any(mentions(called, r) for called in names(n, r))]
 
 
 def _ask(model_url, system, text, choices):

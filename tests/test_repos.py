@@ -127,7 +127,7 @@ def test_a_repo_without_a_test_command_gets_a_draft(world):
 
 def test_one_message_two_repos(world):
     world.says = parts(shop="good", tools="slowgood two")
-    answer = world.say("Fix the bug in shop, meanwhile create a new feature in tools")
+    answer = world.say("Fix the bug in the shop repo, meanwhile create a new feature in me/tools")
     first, second = sorted(coding(world), key=lambda j: j["repo"])
     assert (first["repo"], first["task"], second["repo"], second["task"]) == ("me/shop", "good", "me/tools", "slowgood two")
     assert answer.startswith(f"Job `{first['id']}` in **me/shop**: `good`") and "### shop" in answer and "### tools" in answer
@@ -137,7 +137,7 @@ def test_one_message_two_repos(world):
     sent = world.asked[0]["messages"]
     assert "me/shop: About me/shop" in sent[0]["content"] and "other/thing" not in sent[0]["content"]
     choices = world.asked[0]["response_format"]["json_schema"]["schema"]["properties"]["parts"]["items"]["properties"]["repo"]["enum"]
-    assert set(choices) == {"demo", "fixed", "me/shop", "me/tools"}, "the model cannot name any other"
+    assert set(choices) == {"demo", "me/shop", "me/tools"}, "the model cannot choose one that was not named"
     # What now? Commands are about both, anything else needs a name.
     status = world.say("status")
     assert first["id"] in status and second["id"] in status
@@ -158,19 +158,19 @@ def test_one_message_two_repos(world):
 
 def test_going_on_in_both(world):
     world.says = parts(shop="good", tools="good")
-    world.say("Do this in shop and that in tools")
+    world.say("Do this in me/shop and that in me/tools")
     before = {j["repo"]: j["id"] for j in coding(world)}
     world.says = parts(shop="more a", tools="more b")
-    world.say("Now add more to shop, and the same in tools")
+    world.say("Now add more to me/shop, and the same in me/tools")
     jobs = coding(world)[:2]
     assert {j["repo"]: j["parent_id"] for j in jobs} == before and len(world.pulls) == 2
 
 
 def test_your_own_words_if_only_one_repo_is_meant(world):
     world.says = parts(shop="something else")
-    world.say("good work in shop is needed")
+    world.say("good work in me/shop is needed")
     job = coding(world)[0]
-    assert (job["repo"], job["task"]) == ("me/shop", "good work in shop is needed")
+    assert (job["repo"], job["task"]) == ("me/shop", "good work in me/shop is needed")
     world.history.clear()
     models = len(world.asked)
     world.say("please do a good thing here")
@@ -179,10 +179,10 @@ def test_your_own_words_if_only_one_repo_is_meant(world):
 
 def test_repos_it_does_not_have(world):
     world.says = {**parts(shop="good"), "missing": ["pay`ments"]}
-    answer = world.say("Fix shop and also payments please")
+    answer = world.say("Fix me/shop and also payments please")
     assert "no repo called `pay'ments`" in answer and coding(world)[0]["task"] == "good"
     world.says = {"parts": [], "missing": ["payments"]}
-    assert "no repo called `payments`" in world.say("/new like shop but in payments")
+    assert "no repo called `payments`" in world.say("/new like me/shop but in payments")
     assert len(coding(world)) == 1
 
 
@@ -190,7 +190,7 @@ def test_repos_it_does_not_have(world):
                                   {"parts": [{"repo": "me/shop", "task": " "}], "missing": []}, {"parts": 3, "missing": []}])
 def test_a_useless_answer_starts_nothing(world, says):
     world.says = says
-    assert "could not tell which repo" in world.say("Fix the bug in shop and tools")
+    assert "could not tell which repo" in world.say("Fix the bug in me/shop and me/tools")
     assert coding(world) == []
 
 
@@ -236,9 +236,10 @@ def test_no_write_access_is_noticed_before_the_work(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("text, found", [
     ("fix it in webshop", ["me/webshop"]), ("WEBSHOP: go", ["me/webshop"]), ("see https://github.com/me/webshop/pull/3", ["me/webshop"]),
-    ("the webshop-old repo and mywebshop", []), ("play and me/webshop", ["play", "me/webshop"]), ("agent-playground", ["play"]), ("nothing", [])])
+    ("the webshop-old repo and mywebshop", []), ("play and me/webshop", ["play", "me/webshop"]), ("agent-playground", ["play"]), ("nothing", []),
+    ("go ahead, write a go program", []), ("fix me/go", ["me/go"]), ("in the `go` repo", ["me/go"]), ("use repo go here", ["me/go"]), ("a go repository", ["me/go"]), ("play it", ["play"])])
 def test_names_in_a_message(text, found):
-    repos = {"play": Repo(test_command="x", github="me/agent-playground"), "me/webshop": Repo(test_command="", github="me/webshop", found=True)}
+    repos = {"play": Repo(test_command="x", github="me/agent-playground"), "me/webshop": Repo(test_command="x", github="me/webshop"), "me/go": Repo(test_command="", github="me/go", found=True)}
     assert split.named(repos, text) == found
 
 
@@ -255,5 +256,29 @@ def test_wrong_patterns_are_refused(value):
 
 def test_what_github_lists(tmp_path, monkeypatch):
     hub = github.GitHub(tmp_path, tmp_path / "token")
-    monkeypatch.setattr(hub, "request", lambda *_: [listed("me/a"), listed("me/b", push=False), listed("me/c", archived=True), listed("me/d", description=None)])
-    assert hub.repos() == [{"name": "me/a", "branch": "main", "about": "About me/a"}, {"name": "me/d", "branch": "main", "about": ""}]
+    monkeypatch.setattr(hub, "request", lambda *_: [listed("me/a"), listed("me/b", push=False), listed("me/c", archived=True), listed("me/d", description=None, fork=True)])
+    assert hub.repos() == [{"name": "me/a", "branch": "main", "about": "About me/a", "fork": False}, {"name": "me/d", "branch": "main", "about": "", "fork": True}]
+
+
+def test_forks_only_by_name(world):
+    world.server.stop()
+    world.listed += [listed("me/go", fork=True), listed("me/buck", fork=True)]
+    path = world.server.folder / "config.local.toml"
+    path.write_text(path.read_text().replace('["me/*"]', '["me/*", "me/buck"]'))
+    world.server.start()
+    for _ in range(50):
+        if "me/buck" in (repos := world.server.call("/repos")):
+            break
+        time.sleep(0.1)
+    assert "me/buck" in repos and "me/go" not in repos
+
+
+def test_ordinary_words_go_to_the_default_repo(world):
+    world.say("please write a tools shop for good")
+    job = world.server.call("/jobs")[0]
+    assert job["repo"] == "demo" and world.asked == []
+    world.say("tools: please do some good")
+    assert coding(world)[0]["repo"] == "me/tools"
+    world.history.clear()
+    world.says = {**parts(shop="good"), "missing": ["tools"]}
+    assert "not sure that you mean the repo `me/tools`" in world.say("Do it in me/shop, and something with tools")
