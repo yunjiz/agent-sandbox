@@ -86,7 +86,8 @@ def test_what_the_reviewer_gets(desk):
     assert "web=000" in told, "no websites, even where the coding agent has them"
     assert "asked=reviewed look " in told and "SECRET-SUMMARY" not in told, "only what you asked for"
     assert "seen=changes.patch repo.bundle request.txt task.txt " in told and "files=3" in told and "before=broken" in told
-    assert "noted=0/0 tests=1" in told and "project=1" in told
+    assert "noted=0/0 tests=0" in told, "tests are for the check and CI"
+    assert "project=1" in told
 
 
 def test_the_reviewer_is_told_about_changed_tests(desk):
