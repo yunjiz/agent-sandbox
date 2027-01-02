@@ -9,6 +9,8 @@ data_dir = "data"           # queue database, API token and job results
 enabled = false             # turn on in config.local.toml
 host = "172.17.0.1"
 port = 8091
+# users = true              # let Open WebUI say who is asking, and keep everybody's jobs apart. See the README first.
+# owner = "..."             # your own Open WebUI user id. Everybody else is a guest.
 
 [limits]
 max_running = 6             # jobs at the same time

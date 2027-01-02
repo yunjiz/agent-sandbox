@@ -1,7 +1,7 @@
 """The job queue: one SQLite table, so jobs survive restarts.
 
 Jobs can be linked. A follow-up names the job before it (parent_id), and all jobs that
-grew out of the same first job share its id as their thread_id.
+grew out of the same first job share its id as their thread_id. They also share its owner.
 """
 import json
 import os
@@ -37,6 +37,12 @@ CREATE TABLE IF NOT EXISTS jobs (
   agent_seconds REAL, verify_seconds REAL
 );
 CREATE INDEX IF NOT EXISTS jobs_by_status ON jobs(status, created_at);
+CREATE TABLE IF NOT EXISTS users (
+  id TEXT PRIMARY KEY,  -- from Open WebUI
+  name TEXT NOT NULL,
+  added_at REAL NOT NULL,
+  seen_at REAL NOT NULL
+);
 """
 
 # Columns added since the first version, for databases that already exist.
@@ -61,6 +67,7 @@ ADDED = {
     "via": "TEXT",                           # "page" if you sent it from the admin page, so that the chat can follow
     "dismissed": "INTEGER NOT NULL DEFAULT 0",  # 1: no longer listed under "Needs you" on the admin page
     "start_note": "TEXT",                    # for you: why a follow-up did not build on the earlier work
+    "owner": "TEXT NOT NULL DEFAULT ''",     # whose job it is: "" for you, or an Open WebUI user. See users.py
 }
 KINDS = ("code", "plan", "review")
 
@@ -124,37 +131,41 @@ class Store:
         job["cancel_requested"] = bool(job["cancel_requested"])
         return job
 
-    def add(self, repo, task, timeout_s, key=None, parent_id=None, kind="code", repair=0, **more):
-        """Returns (job, created). A repeated key returns the first job instead."""
+    def add(self, repo, task, timeout_s, key=None, parent_id=None, kind="code", repair=0, owner=None, **more):
+        """Returns (job, created). A repeated key returns the first job instead. A follow-up belongs to the owner of its parent."""
         if kind not in KINDS:
             raise ValueError(f"unknown kind of job: {kind}")
+        parent = self.get(parent_id) if parent_id else None
+        if parent_id and (not parent or owner not in (None, parent["owner"])):
+            raise ValueError(f"no such job: {parent_id}")
+        owner = parent["owner"] if parent else owner or ""
         if key:
             if old := self.by_key(key):
-                if tuple(old[k] for k in ("repo", "task", "timeout_s", "parent_id", "kind")) != (
-                        repo, task, timeout_s, parent_id, kind):
+                if tuple(old[k] for k in ("repo", "task", "timeout_s", "parent_id", "kind", "owner")) != (
+                        repo, task, timeout_s, parent_id, kind, owner):
                     raise Conflict("this idempotency key was already used for a different job")
                 return old, False
-        parent = self.get(parent_id) if parent_id else None
-        if parent_id and not parent:
-            raise ValueError(f"no such job: {parent_id}")
         job_id = time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6]
         self.db.execute(
-            "INSERT INTO jobs(id,repo,task,timeout_s,idempotency_key,status,created_at,parent_id,thread_id,kind,repair) "
-            "VALUES(?,?,?,?,?,'queued',?,?,?,?,?)",
-            (job_id, repo, task, timeout_s, key, time.time(), parent_id, parent["thread_id"] if parent else job_id, kind, repair))
+            "INSERT INTO jobs(id,repo,task,timeout_s,idempotency_key,status,created_at,parent_id,thread_id,kind,repair,owner) "
+            "VALUES(?,?,?,?,?,'queued',?,?,?,?,?,?)",
+            (job_id, repo, task, timeout_s, key, time.time(), parent_id, parent["thread_id"] if parent else job_id, kind, repair, owner))
         if more:
             self.update(job_id, **more)
         return self.get(job_id), True
 
-    def get(self, job_id):
-        return self._dict(self.db.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone())
+    def get(self, job_id, owner=None):
+        """With an owner, somebody else's job looks just like one that does not exist."""
+        job = self._dict(self.db.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone())
+        return job if job and owner in (None, job["owner"]) else None
 
     def by_key(self, key):
         return self._dict(self.db.execute("SELECT * FROM jobs WHERE idempotency_key=?", (key,)).fetchone())
 
-    def list(self, status=None, limit=50):
-        where, args = ("WHERE status=?", [status]) if status else ("", [])
-        rows = self.db.execute(f"SELECT * FROM jobs {where} ORDER BY created_at DESC LIMIT ?", (*args, limit))
+    def list(self, status=None, limit=50, owner=None):
+        wanted = {k: v for k, v in (("status", status or None), ("owner", owner)) if v is not None}
+        where = "WHERE " + " AND ".join(f"{k}=?" for k in wanted) if wanted else ""
+        rows = self.db.execute(f"SELECT * FROM jobs {where} ORDER BY created_at DESC LIMIT ?", (*wanted.values(), limit))
         return [self._dict(r) for r in rows]
 
     def thread(self, thread_id):
@@ -203,16 +214,17 @@ class Store:
             said.append(job["task"])
         return "\n\n".join(reversed(said))
 
-    def by_pull(self, repo, number):
-        """The newest coding job on a pull request, if this system made it."""
+    def by_pull(self, repo, number, owner=""):
+        """The owner's newest coding job on a pull request, if this system made it."""
         return self._dict(self.db.execute(
-            "SELECT * FROM jobs WHERE kind='code' AND repo=? AND pr_number=? AND pr_url IS NOT NULL "
-            "ORDER BY created_at DESC, rowid DESC LIMIT 1", (repo, number)).fetchone())
+            "SELECT * FROM jobs WHERE kind='code' AND repo=? AND pr_number=? AND owner=? AND pr_url IS NOT NULL "
+            "ORDER BY created_at DESC, rowid DESC LIMIT 1", (repo, number, owner)).fetchone())
 
-    def unfinished_review(self, pr_repo, number):
-        return self._dict(self.db.execute(
+    def unfinished_reviews(self, pr_repo, number):
+        """At most one for each owner."""
+        return [self._dict(r) for r in self.db.execute(
             "SELECT * FROM jobs WHERE kind='review' AND pr_repo=? COLLATE NOCASE AND pr_number=? AND finished_at IS NULL",
-            (pr_repo, number)).fetchone())
+            (pr_repo, number))]
 
     def reviewed_by(self, job):
         """The automatic review of the pull request that this job opened, if there is one."""
@@ -231,6 +243,14 @@ class Store:
             values["warnings"] = json.dumps(values["warnings"])
         columns = ",".join(f"{k}=?" for k in values)
         self.db.execute(f"UPDATE jobs SET {columns} WHERE id=?", (*values.values(), job_id))
+
+    def saw_user(self, user_id, name):
+        now = time.time()
+        self.db.execute("INSERT INTO users(id,name,added_at,seen_at) VALUES(?,?,?,?) "
+                        "ON CONFLICT(id) DO UPDATE SET name=excluded.name, seen_at=excluded.seen_at", (user_id, name, now, now))
+
+    def users(self):
+        return [dict(r) for r in self.db.execute("SELECT * FROM users ORDER BY added_at, rowid")]
 
     def backup(self, folder, keep=7):
         """Saves today's copy of the database, unless there is one, and deletes the oldest."""

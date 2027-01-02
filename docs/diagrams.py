@@ -25,11 +25,11 @@ architecture = svg(700, 665,
     '<rect x="125" y="14" width="440" height="560" rx="10" fill="#fafbfc" stroke="#aab4bf" stroke-dasharray="6 4"/>',
     text(553, 30, "DGX Spark", 10.5, "end", 600),
     box(8, 44, 92, 44, "Browser", k="ext"), box(140, 44, 98, 44, "Cloudflare", "Tunnel"), box(268, 44, 104, 44, "Open WebUI", "port 3000"),
-    box(436, 44, 114, 44, "agentctl", "command line"),
+    box(436, 44, 114, 44, "agentctl", "and admin page"),
     line((100, 66), (139, 66)), line((238, 66), (267, 66)),
-    line((320, 88), (320, 129), label="chat key, port 8091", at=(327, 112)), line((493, 88), (493, 129), label="token, port 8090", at=(486, 112), anchor="end"),
+    line((320, 88), (320, 129), label="chat key and signed user,", at=(313, 106), anchor="end"), text(313, 119, "port 8091", anchor="end", fill="#29323c"), line((493, 88), (493, 129), label="token, port 8090", at=(486, 112), anchor="end"),
     '<rect x="140" y="130" width="410" height="104" rx="8" fill="#e3edfb" stroke="#2b62b5" stroke-width="1.5"/>', text(152, 148, "Dispatcher", 12, "start", 700, "#1d3f73"),
-    box(152, 158, 118, 62, "Queue", "SQLite", "jobs and results"), box(286, 158, 118, 62, "Engine", "runs, watches", "and checks jobs"), box(420, 158, 118, 62, "GitHub client", "the only holder", "of the token"),
+    box(152, 158, 118, 62, "Queue", "SQLite", "jobs and their owners"), box(286, 158, 118, 62, "Engine", "runs, watches", "and checks jobs"), box(420, 158, 118, 62, "GitHub client", "the only holder", "of the token"),
     box(596, 163, 96, 52, "GitHub", "repos and PRs", k="ext"), line((538, 189), (595, 189)).replace("marker-end", 'marker-start="url(#a)" marker-end'),
     line((310, 220), (310, 262), (237, 262), (237, 289), label="1. work", at=(243, 279)), line((380, 220), (380, 262), (452, 262), (452, 289), label="2. re-test", at=(458, 279)),
     box(140, 290, 195, 78, "Agent sandbox", "OpenCode and a copy of the repo", "new for each job", k="box"), box(355, 290, 195, 78, "Check sandbox", "original tests, no model", "new for each check", k="check"),
@@ -119,8 +119,20 @@ reviewing = svg(700, 250,
     text(405, 222, "Findings that do not survive are dropped and only counted.", 9.5),
     label="A review: the dispatcher prepares the material, one pass finds problems, a second tries to disprove them, and the dispatcher checks what is left")
 
+who = svg(700, 300,
+    box(8, 36, 104, 50, "You", "in the chat", k="ext"), box(8, 116, 104, 50, "A guest", "in the chat", k="ext"), box(8, 222, 104, 50, "You", "on this machine", k="ext"),
+    box(150, 62, 116, 78, "Open WebUI", "password, then signs", "each message with", "the user's id"),
+    line((112, 61), (130, 61), (130, 88), (149, 88)), line((112, 141), (130, 141), (130, 114), (149, 114)),
+    box(304, 62, 116, 78, "Signature check", "users.py", "no valid signature:", "refused", k="core"), line((266, 101), (303, 101)),
+    box(458, 26, 234, 62, "The owner", "your jobs, all your repos,", "your GitHub token", k="check"), box(458, 116, 234, 62, "A guest", "only their own jobs", "no repos yet, so nothing can start", k="box"),
+    line((420, 88), (438, 88), (438, 57), (457, 57)), line((420, 114), (438, 114), (438, 147), (457, 147)),
+    '<rect x="458" y="190" width="234" height="24" rx="6" fill="#fff" stroke="#b36b00" stroke-dasharray="4 3"/>', text(575, 206, "next: their own GitHub account and repos"),
+    line((112, 247), (457, 247), label="agentctl or the admin page, with the API token", at=(284, 240), anchor="middle"), box(458, 226, 234, 44, "Everything", "the jobs of all users", k="check"),
+    text(8, 292, "Somebody else's job gets the same answer as a job that does not exist.", 9.5, "start"),
+    label="Who may do what: Open WebUI signs each message with its user, the dispatcher checks that, and then shows each user only their own jobs")
+
 if __name__ == "__main__":
     from pathlib import Path
     for name, image in {"architecture": architecture, "workflow": workflow, "states": states, "checking": checking,
-                        "loop": loop, "follow-up": follow, "review": reviewing}.items():
+                        "loop": loop, "follow-up": follow, "review": reviewing, "users": who}.items():
         (Path(__file__).parent / "images" / f"{name}.svg").write_text(image + "\n")
