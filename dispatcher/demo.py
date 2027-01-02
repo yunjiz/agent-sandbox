@@ -52,7 +52,6 @@ class DemoEngine(Engine):
     """Keeps the queue and the buttons, but runs nothing."""
 
     async def start(self):
-        self._loop_task = asyncio.create_task(asyncio.sleep(0))
         fill(self)
 
     async def stop(self):

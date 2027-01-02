@@ -16,6 +16,7 @@ from pydantic import BaseModel, Field
 from . import admin, chat, config, results
 from .engine import Engine
 from .review import CHOICE, Problem, find_link
+from .split import find as find_repo
 from .store import FINISHED, Conflict
 
 
@@ -108,6 +109,7 @@ def create_app(cfg, make_engine=Engine, make_admin=admin.Admin):
 
     @api.get("/repos")
     async def repos():
+        await state["engine"].find_repos()
         return {n: {"default": n == cfg.default_repo, "test_command": r.test_command, "tests_path": r.tests_path,
                     "github": r.github, "internet": r.internet, "allowed_sites": r.allowed_sites, "review": r.review, "ask_first": r.ask_first} for n, r in cfg.repos.items()}
 
@@ -119,6 +121,9 @@ def create_app(cfg, make_engine=Engine, make_admin=admin.Admin):
     async def submit(new: NewJob, response: Response):
         parent = find(new.parent_id) if new.parent_id else None
         repo = new.repo or (parent["repo"] if parent else cfg.default_repo)
+        if not find_repo(cfg.repos, repo):
+            await state["engine"].find_repos()
+        repo = find_repo(cfg.repos, repo) or repo  # also by owner/name, or only name
         if repo not in cfg.repos:
             raise HTTPException(400, f"unknown repo '{repo}'; choose one of: {', '.join(cfg.repos) or '(none)'}")
         if parent and parent["kind"] == "review":

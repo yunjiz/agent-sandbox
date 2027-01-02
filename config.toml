@@ -40,8 +40,11 @@ model_url = "http://127.0.0.1:8000/v1/models"
 # Your own repos can go in config.local.toml instead, which git ignores. It can also change
 # [chat] and set
 #   default_repo = "name"      # used when a job names no repo
+#   more_repos = ["you/*"]     # GitHub repos that jobs may also change, without a section here. Your GitHub
+#                              # token needs access to them too. They get draft pull requests, because nothing
+#                              # is tested here, and packages as their only internet access.
 #
-# Only repos listed here can be used. tests_path is restored to the original
+# Only repos listed here or allowed by more_repos can be used. tests_path is restored to the original
 # before checking a result, so an agent cannot pass by editing the tests.
 # tests_path may be a list, with patterns such as "projects/*/tests/**".
 # own_tests = "required" also fails a job if the agent's own new tests fail.

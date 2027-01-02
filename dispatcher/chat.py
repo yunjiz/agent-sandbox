@@ -11,7 +11,7 @@ import re
 import time
 import uuid
 
-from . import results, review
+from . import github, results, review, split
 from .config import SEARCH_SITE
 from .github import clean, fence, fence_inline
 from .store import FINISHED, NO_CHANGES
@@ -31,6 +31,8 @@ POLITE = re.compile(r"(ok(ay)?|thanks?|thank you|great|nice|cool|perfect|awesome
 # "go", "yes, go ahead" or "do it": the agent may start, and decides what is still open.
 GO = re.compile(r"/?(?:(?:yes|ok(?:ay)?|sure|please|great|good)[\s,.!]+)*(?:go(?:\s+(?:ahead|for\s+it))?|(?:do|build|start)(?:\s+(?:it|that))?)"
                 r"(?:\s+now)?(?:[\s,]+please)?[.!]*", re.I)
+# After a review by link: is this about the reviewed pull request, and not about earlier work in the chat?
+ABOUT_REVIEW = re.compile(r"\b(?:(?:th(?:at|is|ese|ose|e)|all|both)\s+(?:\w+\s+)?(?:problem|issue|finding|bug|comment|review|pr|pull\s+request)s?|fix\s+(?:it|them|that|this|those|these|all))\b", re.I)
 GO_TASK = "Go ahead and do the work now: you can change files. Decide yourself what is still open, and say in your last message what you chose."
 PLAN_TASK = "Decide yourself what is still open, and write the plan now."
 KEEPALIVE_S = 15
@@ -54,6 +56,9 @@ conversation, and an open pull request is updated. You can also send:
 - `/new <task>`: start something unrelated
 - `/repo <name> <task>`: start a job in a specific repo
 - `list`: recent jobs
+
+One message can ask for work in several repos: "fix the login bug in webshop, and add a --json option to tools". Each repo gets
+its own job and pull request. Name the repo again to go on with one of them.
 
 To review any pull request on GitHub, send `review` and its link. `post` then puts the review on GitHub.
 """
@@ -112,10 +117,13 @@ class Chat:
         A chat page only shows answers to what you send. So a review that has finished in the meantime is added
         to the next answer, below its first line, which must stay first because it names the job.
         """
-        current = self._job_in(messages)
         asked = [text_of(m) for m in messages if m.get("role") == "user"]
+        try:
+            await asyncio.wait_for(asyncio.shield(self.engine.find_repos()), 5)
+        except TimeoutError:
+            pass  # it goes on in the background
         wanted = bool(asked) and bool(re.fullmatch(r"/?status[.!?]?", asked[-1], re.I))
-        news = self._news(current, messages, wanted) if current else ""
+        news = "\n---\n\n".join(filter(None, (self._news(job, messages, wanted) for job in self._jobs_in(messages))))
         async for piece in self._reply(messages):
             yield piece
             if news and not wanted:
@@ -135,7 +143,32 @@ class Chat:
     async def _reply(self, messages):
         asked = [m for m in messages if m.get("role") == "user"]
         text = text_of(asked[-1]) if asked else ""
-        current = self._job_in(messages)
+        jobs = self._jobs_in(messages)
+        if (m := re.match(r"([\w./-]+)\s*:\s+(?=\S)", text)) and (repo := split.find(self.c.repos, m[1])):  # "webshop: go"
+            talks = self._talks(messages)
+            jobs, text = ([talks[repo]], text[m.end():]) if repo in talks else ([], f"/repo {repo} {text[m.end():]}")
+        if len(jobs) > 1:
+            if (m := COMMAND.fullmatch(text)) and not m[2] and m[1].lower() in ("status", "diff", "log", "cancel", "pr"):
+                if m[1].lower() == "status":
+                    async for piece in self._status_of_all([(job, "") for job in jobs]):
+                        yield piece
+                    return
+                for job in jobs:
+                    async for piece in getattr(self, "_" + m[1].lower())(job):
+                        yield piece
+                    yield "\n\n"
+                return
+            about = split.named(self.c.repos, text)
+            meant = [job for job in jobs if job["repo"] in about]
+            clear = re.match(r"/(?:new|repo)\s", text) or (m := COMMAND.fullmatch(text)) and (m[2] or m[1].lower() in ("help", "list"))
+            if len(meant) == 1 and len(about) == 1:
+                jobs = meant
+            elif not about and not clear:
+                first = split.short(jobs[0]["repo"])
+                yield (f"This chat has {len(jobs)} jobs, in {', '.join(f'`{split.short(j["repo"])}`' for j in jobs)}. Nothing was started. Begin "
+                       f"with the repo you mean, for example: `{first}: {text[:60] if len(text) < 60 and '`' not in text else 'go'}`")
+                return
+        current = jobs[0] if jobs else None
         reviewed = self.reviews.latest(current) if current else None
 
         if POST.fullmatch(text) and reviewed:
@@ -163,7 +196,7 @@ class Chat:
             return
 
         repo, task = self.c.default_repo, text
-        about = None
+        about = note = None
         if current and current["kind"] == "review":  # go on with the coding job, or start one that knows the review
             about, current = current, self.reviews.coder(current)
         # Jobs of the former research-agent model had no repo, so they cannot be continued.
@@ -171,7 +204,10 @@ class Chat:
         if m := re.match(r"/new\s+(.+)", text, re.S):
             fresh, task = True, m[1]
         elif m := re.match(r"/repo\s+(\S+)\s+(.+)", text, re.S):
-            fresh, repo, task = True, m[1], m[2]
+            fresh, repo, task = True, split.find(self.c.repos, m[1]) or m[1], m[2]
+            if repo not in self.c.repos:
+                await self.engine.find_repos()
+                repo = split.find(self.c.repos, m[1]) or m[1]
         asked = not fresh and current["status"] == "needs_input"  # then even "ok" is an answer
         kind, task = as_request(None if fresh else current, task)
         if ASK_REVIEW.match(task) and (link := review.find_link(task)):
@@ -183,6 +219,26 @@ class Chat:
             async for piece in self._status(job):
                 yield piece
             return
+        if not text.startswith("/repo") and task and not (task == text and POLITE.fullmatch(task)) and task not in (GO_TASK, PLAN_TASK):
+            new, here = text.startswith("/new"), None if fresh else current["repo"]
+            reviewed_repo = self.reviews.name_of(about["pr_repo"]) if about and fresh and not new else None
+            names = set(split.named(self.c.repos, task))
+            if about and fresh and not new and names <= {reviewed_repo}:
+                # After the review of a pull request that is not from this chat: is this about that, or about the work before it?
+                if names or ABOUT_REVIEW.search(task):
+                    repo = reviewed_repo
+                    if not repo:
+                        yield (f"Nothing was started. I cannot change {fence_inline(about['pr_repo'])}, because it is not one of my repos. To allow "
+                               "it, add it to `more_repos` in config.local.toml.")
+                        return
+                elif earlier := self._talks(messages):
+                    current, about, fresh = list(earlier.values())[-1], None, False
+                    kind, task = as_request(current, task)
+                    note = "This goes on with the earlier work in this chat, not with the review"
+            elif names - {here or repo}:
+                async for piece in self._in_repos(task, kind, here or repo, {} if new else self._talks(messages)):
+                    yield piece
+                return
         if about and fresh and task == text and task and not POLITE.fullmatch(task):
             found = about["findings"] and about["findings"]["items"]
             task += (f"\n\nThis is about {about['pr_url']}, which was reviewed earlier in this chat. "
@@ -190,10 +246,7 @@ class Chat:
         parent = None if fresh else current["id"]
         if not fresh:
             repo = current["repo"]
-        # Sending the same message twice follows the first job instead of starting another.
-        same = next((j for j in self.store.list(limit=100) if (j["repo"], j["task"], j["parent_id"]) == (repo, task, parent)
-                     and self.store.latest(j)["finished_at"] is None), None)
-        if same:
+        if same := self._same(repo, task, parent):
             async for piece in self._status(same):
                 yield piece
         elif not fresh and (busy := self.engine.working_on(current["thread_id"])):
@@ -210,17 +263,92 @@ class Chat:
         else:
             job = self.engine.submit(repo, task, self.c.timeout_s, None, parent, kind)[0]
             if current and current["kind"] not in review.KNOWN:
-                self.store.update(job["id"], start_note="This is a new conversation, because research-agent no longer exists")
+                note = "This is a new conversation, because research-agent no longer exists"
+            if note:
+                self.store.update(job["id"], start_note=note)
             async for piece in self._status(job):
                 yield piece
 
-    def _job_in(self, messages):
-        """The job this chat is about: the latest one named at the start of a reply."""
-        for m in reversed(messages):
-            if m.get("role") == "assistant" and (found := re.match(rf"Job `({JOB_ID})`", text_of(m))):
-                if job := self.store.get(found[1]):
-                    return self.store.followed_on_page(self.store.latest(job))
-        return None
+    def _named_in(self, message):
+        """The jobs that a reply is about. It names them in its first lines."""
+        found = []
+        for line in text_of(message).split("\n") if message.get("role") == "assistant" else ():
+            if not (m := re.match(rf"Job `({JOB_ID})`", line)):
+                break
+            if job := self.store.get(m[1]):
+                found.append(self.store.followed_on_page(self.store.latest(job)))
+        return found
+
+    def _jobs_in(self, messages):
+        """The jobs this chat is about: those of its latest reply. More than one if you asked for work in several repos."""
+        return next((jobs for m in reversed(messages) if (jobs := self._named_in(m))), [])
+
+    def _talks(self, messages):
+        """{repo: the newest coding job there} for everything in this chat, the last one used at the end."""
+        talks = {}
+        for job in (job for m in messages for job in self._named_in(m)):
+            if (job := job if job["kind"] != "review" else self.reviews.coder(job)) and job["kind"] in ("code", "plan"):
+                talks.pop(job["repo"], None)
+                talks[job["repo"]] = job
+        return talks
+
+    def _same(self, repo, task, parent):
+        """An unfinished job that does exactly this. Sending a message twice follows that one instead of starting another."""
+        return next((j for j in self.store.list(limit=100) if (j["repo"], j["task"], j["parent_id"]) == (repo, task, parent)
+                     and self.store.latest(j)["finished_at"] is None), None)
+
+    async def _in_repos(self, text, kind, default, talks):
+        """Starts a job in every repo that a message asks for, or goes on with this chat's work there."""
+        try:
+            parts, missing = await split.split(self.c.model_url, self.c.repos, text, default,
+                                               [(r, github.heading(self.store.request(j))) for r, j in talks.items()])
+        except split.Unclear:
+            yield "Nothing was started, because I could not tell which repo you mean. Please start with `/repo <name>`."
+            return
+        jobs, notes = [], [f"I have no repo called {fence_inline(m)}, so that part was not started." for m in missing]
+        for repo, part in parts.items():
+            earlier = talks.get(repo)
+            part = (text if len(parts) == 1 and not missing else part)[:50_000]  # with only one repo, your message as you wrote it
+            if same := self._same(repo, part, earlier and earlier["id"]):
+                jobs.append((same, part))
+                continue
+            if earlier and (busy := self.engine.working_on(earlier["thread_id"])):
+                notes.append(f"Job `{busy['id']}` in **{repo}** has not finished, so this was not started there: {fence_inline(part[:200])}")
+                continue
+            how = as_request(earlier, part)[0] if earlier and kind == "code" else kind
+            jobs.append((self.engine.submit(repo, part, self.c.timeout_s, None, earlier and earlier["id"], how)[0], part))
+        if len(jobs) == 1:
+            async for piece in self._status(jobs[0][0]):
+                yield piece
+        elif jobs:
+            async for piece in self._status_of_all(jobs):
+                yield piece
+        if notes:
+            yield "\n\n" + "\n\n".join(notes)
+
+    async def _status_of_all(self, jobs):
+        """Follows several jobs at once. `jobs` are (job, what it was asked)."""
+        yield "".join(f"Job `{job['id']}` in **{job['repo']}**" + (f": {fence_inline(part[:300])}" if part else "") + "  \n" for job, part in jobs) + "\n"
+        queue, left = asyncio.Queue(), len(jobs)
+
+        async def follow(job):
+            try:
+                async for piece in self._status(job, short=split.short(job["repo"])):
+                    await queue.put(piece)
+            finally:
+                queue.put_nowait(None)
+        tasks = [asyncio.create_task(follow(job)) for job, _ in jobs]
+        try:
+            while left:
+                if (piece := await queue.get()) is None:
+                    left -= 1
+                else:
+                    yield piece
+            for task in tasks:
+                task.result()  # an error should not look like a result
+        finally:
+            for task in tasks:
+                task.cancel()
 
     def _list(self):
         rows = [f"- `{j['id']}` {j['status']}, {j['repo']}: "
@@ -228,8 +356,12 @@ class Chat:
                 + (f" [pull request]({j['pr_url']})" if j["pr_url"] else "") for j in self.store.list(limit=10)]
         return "\n".join(rows) or "No jobs yet."
 
-    async def _status(self, job):
-        """Follows a job, and any automatic repairs of it, until it ends."""
+    async def _status(self, job, short=""):
+        """Follows a job, and any automatic repairs of it, until it ends. With `short`, a name for the job, it says less."""
+        if short:
+            async for piece in self._status_short(job, short):
+                yield piece
+            return
         job_id, shown, last, quiet, noted, held = job["id"], 0, None, time.monotonic(), None, None
         attempts = job["attempts"]
         yield (f"Job `{job_id}` reviewing [{job['pr_repo']}#{job['pr_number']}]({job['pr_url']})" if job["kind"] == "review" else
@@ -265,6 +397,28 @@ class Chat:
                 if job["kind"] == "code" and job["pr_url"] and (following := self.reviews.running(job)):
                     yield (f"\n---\n🔍 A fresh agent is reviewing it, as job `{following['id']}`. You can keep chatting. The result "
                            "goes on the pull request, and into my next reply here. `status` shows where it is.\n")
+                return
+            if new or time.monotonic() - quiet > KEEPALIVE_S:
+                quiet = time.monotonic()
+                yield new
+            await asyncio.sleep(1)
+
+    async def _status_short(self, job, name):
+        """The same for one of several jobs: only its stages, each with its name."""
+        last, held, quiet = None, None, time.monotonic()
+        while True:
+            job = self.store.latest(self.store.get(job["id"]))
+            stage, new = (job["status"], job["repair"]), ""
+            if stage != last:
+                last = stage
+                words = {"queued": "waiting to start", "running": "working", "verifying": "checking the result", "publishing": "sending it to GitHub"}
+                if job["status"] in words:
+                    new = f"- **{name}**: {words[job['status']]}" + (f", attempt {job['repair'] + 1}" if job["repair"] else "") + "\n"
+            if job["status"] == "queued" and (reason := self.engine.waiting_reason) and reason.split(":")[0] != held:
+                held = reason.split(":")[0]
+                new += f"- **{name}**: on hold: {fence_inline(reason)}\n"
+            if job["status"] in FINISHED and not self.store.repaired_by(job):
+                yield f"\n### {name}\n\n{self._result(job)}\n"
                 return
             if new or time.monotonic() - quiet > KEEPALIVE_S:
                 quiet = time.monotonic()

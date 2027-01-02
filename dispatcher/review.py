@@ -170,12 +170,12 @@ class Reviews:
         self.stale = set()       # reviews of code we have just added to
         self.looked = {}         # when we last asked GitHub for new commits, per review
 
-    def _name(self, pr_repo):
+    def name_of(self, pr_repo):
         """Our name for a GitHub repo, or None if it is not in the config."""
         return next((n for n, r in self.c.repos.items() if r.github.lower() == pr_repo.lower()), None)
 
     def may_post(self, pr_repo):
-        return bool(self._name(pr_repo)) or pr_repo.lower() in (r.lower() for r in self.c.review_repos)
+        return bool(self.name_of(pr_repo)) or pr_repo.lower() in (r.lower() for r in self.c.review_repos)
 
     # Each of these checks and submits without an await in between, like Engine.working_on.
 
@@ -183,7 +183,7 @@ class Reviews:
         """Queues a review, or returns the one that is already under way for this pull request."""
         if busy := self.store.unfinished_review(pr_repo, number):
             return busy
-        name = self._name(pr_repo)
+        name = self.name_of(pr_repo)
         if name and self.c.repos[name].review == "off":
             raise Problem(f'Reviews are turned off for {name} (review = "off" in the config).')
         parent = parent or (name and self.store.by_pull(name, number))
@@ -303,7 +303,7 @@ class Reviews:
         self.looked[job["id"]] = time.monotonic()
         pull = await self.github.pull(job["pr_repo"], job["pr_number"])
         head, patch, files = await self.github.prepare_review(
-            job["pr_repo"], pull, folder / "in/repo.bundle", folder / "work.git", keep=bool(self._name(job["pr_repo"])))
+            job["pr_repo"], pull, folder / "in/repo.bundle", folder / "work.git", keep=bool(self.name_of(job["pr_repo"])))
         (folder / "in/changes.patch").write_text(patch)
         (folder / "files.txt").write_text(files)
         coder = self.coder(job)

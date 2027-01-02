@@ -7,6 +7,7 @@ from pathlib import Path
 
 NAME = r"[A-Za-z0-9-]+/(?!\.{1,2}$)[A-Za-z0-9._-]+"  # owner/name on GitHub
 LEVELS = ("packages", "allowlist", "full")
+PATTERN = r"[A-Za-z0-9-]+/\*"  # owner/*, for more_repos
 SITE = re.compile(r"(\*\.)?([a-z0-9_-]+\.)+[a-z][a-z0-9-]*")
 
 
@@ -23,6 +24,8 @@ class Repo:
     allowed_sites: tuple[str, ...] = ()
     review: str = "auto"
     ask_first: bool = True  # whether the agent may ask you something instead of guessing
+    about: str = ""         # one line, to help tell which repo a request is about
+    found: bool = False     # not in the config, but allowed by more_repos. See Engine.find_repos
 
     def __post_init__(self):
         paths = [self.tests_path] if isinstance(self.tests_path, str) else self.tests_path
@@ -39,6 +42,8 @@ class Repo:
             raise ValueError(f"review must be auto, manual or off, not '{self.review}'")
         if type(self.ask_first) is not bool:
             raise ValueError(f"ask_first must be true or false, not {self.ask_first!r}")
+        if not self.test_command and not self.found:
+            raise ValueError("test_command must not be empty")
         if self.internet not in LEVELS:
             raise ValueError(f"internet must be one of {', '.join(LEVELS)}, not '{self.internet}'")
         if bool(self.allowed_sites) != (self.internet == "allowlist"):
@@ -87,6 +92,7 @@ class Config:
     chat_port: int = 8091
     default_repo: str = ""
     review_repos: tuple[str, ...] = ()  # more GitHub repos where a review may be posted if you ask
+    more_repos: tuple[str, ...] = ()    # GitHub repos that jobs may change without a section of their own
     repos: dict[str, Repo] = field(default_factory=dict)
 
     def __post_init__(self):
@@ -103,6 +109,8 @@ class Config:
                 raise ValueError(f"{name} must be a number from 0, not {n!r}")
         if not isinstance(self.review_repos, (list, tuple)) or not all(re.fullmatch(NAME, str(r)) for r in self.review_repos):
             raise ValueError('review_repos must be a list like ["owner/name"]')
+        if not isinstance(self.more_repos, (list, tuple)) or not all(re.fullmatch(f"{NAME}|{PATTERN}", str(r)) for r in self.more_repos):
+            raise ValueError('more_repos must be a list like ["owner/*", "owner/name"]')
 
 
 def load(path) -> Config:
@@ -112,10 +120,11 @@ def load(path) -> Config:
     local = path.with_name(path.stem + ".local.toml")
     if local.exists():
         mine = tomllib.loads(local.read_text())
-        if extra := mine.keys() - {"default_repo", "review_repos", "repos", "chat", "limits"}:
-            raise ValueError(f"{local.name} may only set default_repo, review_repos, repos, chat and limits, not {', '.join(sorted(extra))}")
+        if extra := mine.keys() - {"default_repo", "review_repos", "more_repos", "repos", "chat", "limits"}:
+            raise ValueError(f"{local.name} may only set default_repo, review_repos, more_repos, repos, chat and limits, not {', '.join(sorted(extra))}")
         raw["default_repo"] = mine.get("default_repo", raw.get("default_repo", ""))
         raw["review_repos"] = mine.get("review_repos", raw.get("review_repos", ()))
+        raw["more_repos"] = mine.get("more_repos", raw.get("more_repos", ()))
         raw["limits"] = {**raw.get("limits", {}), **mine.get("limits", {})}
         raw["chat"] = {**raw.get("chat", {}), **mine.get("chat", {})}
         raw["repos"] = {**raw.get("repos", {}), **mine.get("repos", {})}
@@ -132,6 +141,7 @@ def load(path) -> Config:
         values |= {"chat_host": chat.get("host", "172.17.0.1"), "chat_port": chat.get("port", 8091)}
     values["default_repo"] = raw.get("default_repo", "")
     values["review_repos"] = raw.get("review_repos", ())
+    values["more_repos"] = raw.get("more_repos", ())
     if values["default_repo"] and values["default_repo"] not in values["repos"]:
         raise ValueError(f"default_repo is '{values['default_repo']}', but there is no such repo")
     return Config(**values)
