@@ -57,6 +57,7 @@ ADDED = {
     "review_url": "TEXT",                    # set once it is on GitHub
     "background": "INTEGER NOT NULL DEFAULT 0",  # 1: nobody asked for it, so it lets other jobs go first
     "restarts": "INTEGER NOT NULL DEFAULT 0",    # times it began again because of new commits or a reboot
+    "title": "TEXT",                         # what the agent calls its change, for the pull request. Untrusted
     "start_note": "TEXT",                    # for you: why a follow-up did not build on the earlier work
 }
 KINDS = ("code", "plan", "review")
@@ -161,6 +162,14 @@ class Store:
         while job["repair"]:
             job = self.get(job["parent_id"])
         return job
+
+    def asked(self, job):
+        """Everything you wrote to get this: "1" or "go" means little without the request before the question or plan."""
+        job = self.request(job)
+        said = [job["task"]]
+        while (job := self.get(job["parent_id"])) and (job["status"] == "needs_input" or job["kind"] == "plan"):
+            said.append(job["task"])
+        return "\n\n".join(reversed(said))
 
     def by_pull(self, repo, number):
         """The newest coding job on a pull request, if this system made it."""

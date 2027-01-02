@@ -60,6 +60,7 @@ test_command = "npm test"
 Each job starts from the newest code on GitHub. Work that passes the tests becomes a pull
 request; if anything looks doubtful, such as a changed `conftest.py`, it is opened as a draft. For work that
 failed the tests, or after an error, `./agentctl pr ID` opens one. Nothing is merged for you.
+The agent writes the title from what it changed.
 
 **Breaking changes.** If the original tests fail, but the agent changed existing tests and its versions pass, the pull request
 opens as usual. It and the chat say that the original tests fail, and name the tests that were edited or deleted. The reviewer

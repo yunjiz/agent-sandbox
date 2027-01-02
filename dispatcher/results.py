@@ -101,6 +101,13 @@ def as_questions(given) -> str:
                        for n, (text, options) in enumerate(asked, 1))
 
 
+def split_title(text):
+    """Takes the line "PR title: ..." off the end of the agent's last message. Returns (the rest, the title or None)."""
+    rest, _, last = (text or "").rstrip().rpartition("\n")
+    found = re.match(r"[\s*_`]*PR title[*_`]*:(.*)", last, re.I)
+    return (rest.rstrip() or None, found[1].replace("`", "").strip("* ") or None) if found else (text, None)
+
+
 def parse_events(raw: bytes) -> dict:
     """Turns OpenCode's JSON event stream into counts and readable progress."""
     out = {"steps": 0, "tool_calls": 0, "input_tokens": 0, "output_tokens": 0,

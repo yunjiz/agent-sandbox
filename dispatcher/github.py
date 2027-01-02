@@ -77,6 +77,16 @@ def title(task):
     return line if len(line) <= 70 else line[:67].rstrip() + "..."
 
 
+def heading(job):
+    """The agent's name for its change, or else the first line of what you asked for.
+
+    It also becomes a commit message, where GitHub acts on @people, #12, links to issues and [skip ci].
+    """
+    name = "".join(c if c.isprintable() else " " for c in redact(clean(job["title"])))
+    name = re.sub(r"[\[\]<>]|://|@(?=\w)|#(?=\d)|\bgh-(?=\d)", " ", name, flags=re.I)
+    return title(name) or title(job["task"])
+
+
 def describe(job, test_command, passed):
     parts = ["## Task", fence(redact(clean(job["task"]))[:10_000]), "## Checks"]
     # If it passed although the old tests fail, that was with the agent's version of them.
@@ -282,7 +292,7 @@ class GitHub:
         who = {f"GIT_{role}_{k}": v for role in ("AUTHOR", "COMMITTER")
                for k, v in (("NAME", AUTHOR[0]), ("EMAIL", AUTHOR[1]), ("DATE", when))}
         return await self._git(copy, "commit-tree", f"{ref}^{{tree}}", "-p", base, "-m",
-                               f"{title(job['task'])}\n\nWritten by an AI agent (agent-sandbox job {job['id']}).", env=who)
+                               f"{heading(job)}\n\nWritten by an AI agent (agent-sandbox job {job['id']}).", env=who)
 
     async def _refuse_secrets(self, copy, base, ref):
         """A key that was pushed once must be replaced, even if the pull request is never merged."""
@@ -312,7 +322,7 @@ class GitHub:
                 await self._git(copy, "push", "-q", f"{self.web}/{repo}.git", f"{commit}:refs/heads/{name}")
             finally:
                 await self._git(copy, "update-ref", "-d", ref)
-        return await asyncio.to_thread(self._open, repo, branch, name, title(job["task"]), body, draft)
+        return await asyncio.to_thread(self._open, repo, branch, name, heading(job), body, draft)
 
     async def add_to_pull(self, repo, number, base, bundle, job, body, draft):
         """Adds the result to an open pull request as one commit, and explains it in a comment.

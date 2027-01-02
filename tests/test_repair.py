@@ -177,3 +177,10 @@ def test_chat_follows_the_repairs(chat_server):
     say(chat_server, "nothing", history)
     assert chat_server.call("/jobs")[0]["parent_id"] == last["id"], "and so are replies"
     assert "automatic repair of" in say(chat_server, "list")
+
+
+def test_a_repair_does_not_rename_the_change(hub):
+    restart_with_repairs(hub.server)
+    jobs = chain(hub.server, hub.server.submit("titled heals"))
+    assert [j["title"] for j in jobs] == ["Make the app work", "Repair it"]
+    assert hub.fake.pulls[0]["title"] == "Make the app work"
