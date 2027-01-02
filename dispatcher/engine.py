@@ -16,8 +16,8 @@ import time
 import urllib.request
 from pathlib import Path
 
-from . import github, results, review
-from .config import SEARCH_SITE, Config, Repo
+from . import accounts, github, results, review
+from .config import SEARCH_SITE, Config
 from .store import NO_CHANGES, Store, pr_number
 
 log = logging.getLogger("dispatcher")
@@ -120,6 +120,7 @@ class Engine:
             raise SystemExit("another dispatcher is already using this data folder")
         self.github = github.GitHub(config.data_dir / "github", config.data_dir / "github-token",
                                     config.github_api, config.github_web)
+        self.accounts = {}  # of other users, by their id
         self.publishing = set()
         self.store = Store(config.data_dir / "jobs.db")
         self.reviews = review.Reviews(self)
@@ -140,7 +141,7 @@ class Engine:
 
     async def stop(self):
         """Stops supervising. Sandboxes keep running and are picked up on restart."""
-        tasks = [self._loop_task, self._repos_task, *self.tasks.values()]
+        tasks = [self._loop_task, self._repos_task, *self.tasks.values(), *(a.waiting for a in self.accounts.values() if a.waiting)]
         for t in tasks:
             t.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
@@ -192,20 +193,15 @@ class Engine:
             return []
 
     def _use_found(self, found):
-        """Adds these repos to the ones from the config, as if each had a section with nothing but its name."""
+        """Adds these repos to the ones from the config."""
         own = {r.github.lower() for r in self.c.repos.values() if r.github and not r.found}
-        allowed = [p.lower() for p in self.c.more_repos]
-        new = {}
-        for r in found:
-            name = str(r.get("name", ""))
+        allowed = {p.lower() for p in self.c.more_repos}
+
+        def wanted(r):
+            name = r["name"].lower()
             # "you/*" leaves out forks: they are rarely what you mean, and often have names such as "go".
-            wanted = {name.lower()} if r.get("fork") else {name.lower(), name.lower().split("/")[0] + "/*"}
-            if name.lower() in own or not wanted & set(allowed):
-                continue
-            try:
-                new[name] = Repo(test_command="", github=name, branch=r["branch"], about=str(r.get("about") or "")[:200], found=True)
-            except (ValueError, KeyError, TypeError):
-                continue  # say a branch name that we do not accept
+            return name not in own and bool(allowed & ({name} if r.get("fork") else {name, name.split("/")[0] + "/*"}))
+        new = accounts.as_repos(found, "packages", wanted)
         for name in [n for n, r in self.c.repos.items() if r.found and n not in new]:
             del self.c.repos[name]
         self.c.repos.update(new)
@@ -241,9 +237,34 @@ class Engine:
         self.waiting_reason = PAUSED if on else None
         self._wake.set()
 
+    def account(self, owner):
+        """The GitHub account of a user other than you."""
+        if owner not in self.accounts:
+            self.accounts[owner] = accounts.Account(self.c, owner)
+        return self.accounts[owner]
+
+    def github_of(self, owner):
+        """What a job may use on GitHub: with your token only for you, and for everybody else with their own."""
+        return self.account(owner) if owner else self.github
+
     def repos_of(self, owner):
-        """The repos somebody may work in. Yours are fetched and changed with your GitHub token, so nobody else gets them."""
-        return {} if owner else self.c.repos
+        """The repos somebody may work in."""
+        return self.account(owner).mine if owner else self.c.repos
+
+    def repo(self, job):
+        """A job's repo, or None if its owner can no longer use it."""
+        return self.repos_of(job["owner"]).get(job["repo"])
+
+    async def disconnect(self, owner):
+        """Stops the user's jobs, and forgets their GitHub account."""
+        account, working = self.account(owner), []
+        for job in self.store.unfinished(owner):
+            working += filter(None, [self.tasks.get(job["id"])])
+            self.cancel(job["id"])
+        await account.disconnect()
+        if working:  # one that was just getting the code would put its copy back
+            await asyncio.wait(working, timeout=30)
+            await account.disconnect()
 
     def submit(self, repo, task, timeout_s, key, parent_id=None, kind="code", **more):
         parent = self.store.get(parent_id) if parent_id else None
@@ -253,6 +274,12 @@ class Engine:
         job, created = self.store.add(repo, task, timeout_s, key, parent_id, kind, **more)
         self._wake.set()
         return job, created
+
+    def _gone(self, job):
+        if not job["owner"]:
+            return f"repo '{job['repo']}' is no longer in config.toml"
+        account = self.account(job["owner"])
+        return account.no_access(job["repo"]) if account.connected() else accounts.AGAIN
 
     def working_on(self, thread_id):
         """The unfinished job in a thread, if any. Two at once would get in each other's way.
@@ -314,9 +341,9 @@ class Engine:
         if free < self.c.min_free_memory_gb:
             return f"low memory: {free:.1f} GB available, {self.c.min_free_memory_gb} needed"
         proxies = [self.c.proxy, self.c.package_proxy]
-        if (repo := self.c.repos.get(job["repo"])) and repo.internet != "packages" and job["kind"] != "review":
+        if (repo := self.repo(job)) and repo.internet != "packages" and job["kind"] != "review":
             proxies.append(self.c.internet_proxy)
-        if repo and repo.github:
+        if repo and repo.github and not job["owner"]:  # a job of somebody else fails without one, so that it holds up nobody
             try:
                 if not self.github.token():
                     return "there is no GitHub token (run ./agentctl github-token)"
@@ -386,8 +413,10 @@ class Engine:
             self._finish(job_id, "cancelled")
         except Exception as e:
             await self._hold_if_shutting_down()
-            log.exception("job %s", job_id)
             await self._remove(job_id)
+            if self.store.get(job_id)["cancel_requested"]:
+                return self._finish(job_id, "cancelled")
+            log.error("job %s", job_id, exc_info=e)
             what = "" if isinstance(e, github.GitHubError) else "dispatcher error: "
             self._finish(job_id, "failed", detail=f"{what}{e}"[:1000])
 
@@ -458,9 +487,9 @@ class Engine:
         return None
 
     async def _start_sandbox(self, job, folder):
-        repo, is_review = self.c.repos.get(job["repo"]), job["kind"] == "review"
+        repo, is_review = self.repo(job), job["kind"] == "review"
         if not repo and not is_review:
-            raise RuntimeError(f"repo '{job['repo']}' is no longer in config.toml")
+            raise github.GitHubError(self._gone(job))
         shutil.rmtree(folder, ignore_errors=True)
         (folder / "in").mkdir(parents=True)
         (folder / "out").mkdir()
@@ -512,9 +541,9 @@ class Engine:
         if continued:
             return
         if repo.github:
-            base = await self.github.prepare(repo.github, repo.branch, bundle)
+            base = await self.github_of(job["owner"]).prepare(repo.github, repo.branch, bundle)
             if repo.found:  # GitHub also lists repos that the token may only read. Better to know that before the work
-                await self.github.check_access(repo.github, job["id"])
+                await self.github_of(job["owner"]).check_access(repo.github, job["id"])
             (folder / "base").write_text(base)
         else:
             _, branch = await self._exec("git", "-C", str(repo.path), "branch", "--show-current")
@@ -609,8 +638,8 @@ class Engine:
         bundle, work = folder / "in/repo.bundle", folder / "work.git"
         number, pull, head = earlier["pr_number"], None, None
         if repo.github and number:
-            pull = await self.github.pull(repo.github, number)
-            if not self.github.may_add_to(repo.github, pull):  # start a new one from the newest code
+            pull = await self.github_of(job["owner"]).pull(repo.github, number)
+            if not self.github_of(job["owner"]).may_add_to(repo.github, pull):  # start a new one from the newest code
                 fresh = "You are now on the newest version of the main branch."
                 if pull.get("merged_at"):
                     self.store.update(job["id"], start_note=f"Pull request {number} was merged, so this starts from the newest code")
@@ -622,7 +651,7 @@ class Engine:
         try:
             if pull:
                 branch = pull["head"]["ref"]
-                base, head = await self.github.prepare_pull(repo.github, repo.branch, branch, bundle, work)
+                base, head = await self.github_of(job["owner"]).prepare_pull(repo.github, repo.branch, branch, bundle, work)
                 self.store.update(job["id"], base_commit=base, pr_branch=branch, pr_number=number)
                 (folder / "base").write_text(head)
                 note = "You are on the branch of the open pull request, which may have new commits by others."
@@ -685,9 +714,9 @@ class Engine:
     async def _verify(self, job):
         """Re-tests the result in clean sandboxes. The agent's word is not enough."""
         job_id, folder, started = job["id"], self.folder(job), time.time()
-        repo = self.c.repos.get(job["repo"])
+        repo = self.repo(job)
         if not repo:
-            raise RuntimeError(f"repo '{job['repo']}' is no longer in config.toml")
+            raise github.GitHubError(self._gone(job))
         code, out, _ = await self._check(job, folder, EXPORT, {"TESTS": "\n".join(repo.tests_path)}, PATCH_LIMIT, tail=False)
         if code:
             return self._finish(job_id, "failed", detail="the agent's commits could not be read")
@@ -771,14 +800,16 @@ class Engine:
 
     async def publish(self, job, passed):
         """Opens the pull request. A problem here is recorded but does not undo the result."""
-        job_id, folder, repo = job["id"], self.folder(job), self.c.repos.get(job["repo"])
+        job_id, folder, repo = job["id"], self.folder(job), self.repo(job)
         if job_id in self.publishing:
             return
         self.publishing.add(job_id)
         try:
             # An automatic repair is published as what you asked for, not as "the tests failed".
             job = {**job, "task": self.store.asked(job), "title": self.store.request(job)["title"] or job["title"]}
-            if not repo or not repo.github:
+            if not repo:
+                raise github.GitHubError(self._gone(job))
+            if not repo.github:
                 raise github.GitHubError("this repo has no github setting in config.toml")
             if not (folder / "base").exists():
                 raise github.GitHubError("this job did not start from GitHub, or its files were deleted")
@@ -790,9 +821,9 @@ class Engine:
             base, bundle = (folder / "base").read_text(), folder / "result.bundle"
             body, doubtful = github.describe(job, repo.test_command, passed), not passed or bool(job["warnings"])
             if job["pr_branch"]:
-                url = await self.github.add_to_pull(repo.github, job["pr_number"], base, bundle, job, body, doubtful)
+                url = await self.github_of(job["owner"]).add_to_pull(repo.github, job["pr_number"], base, bundle, job, body, doubtful)
             else:
-                url = await self.github.publish(repo.github, repo.branch, base, bundle, job, body, doubtful)
+                url = await self.github_of(job["owner"]).publish(repo.github, repo.branch, base, bundle, job, body, doubtful)
             with self.store.together():
                 self.store.update(job_id, pr_url=url, pr_number=pr_number(url), pr_error=None)
                 if passed and not job["pr_branch"]:  # a new pull request; later versions are reviewed if you ask

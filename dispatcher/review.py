@@ -166,16 +166,16 @@ def for_github(job, newer, with_comments):
 
 class Reviews:
     def __init__(self, engine):
-        self.engine, self.c, self.store, self.github = engine, engine.c, engine.store, engine.github
+        self.engine, self.c, self.store = engine, engine.c, engine.store
         self.stale = set()       # reviews of code we have just added to
         self.looked = {}         # when we last asked GitHub for new commits, per review
 
-    def name_of(self, pr_repo):
-        """Our name for a GitHub repo, or None if it is not in the config."""
-        return next((n for n, r in self.c.repos.items() if r.github.lower() == pr_repo.lower()), None)
+    def name_of(self, pr_repo, owner):
+        """The owner's name for a GitHub repo, or None if it is not one of theirs."""
+        return next((n for n, r in self.engine.repos_of(owner).items() if r.github.lower() == pr_repo.lower()), None)
 
-    def may_post(self, pr_repo):
-        return bool(self.name_of(pr_repo)) or pr_repo.lower() in (r.lower() for r in self.c.review_repos)
+    def may_post(self, pr_repo, owner):
+        return bool(self.name_of(pr_repo, owner)) or not owner and pr_repo.lower() in (r.lower() for r in self.c.review_repos)
 
     # Each of these checks and submits without an await in between, like Engine.working_on.
 
@@ -184,8 +184,8 @@ class Reviews:
         owner = parent["owner"] if parent else owner
         if busy := next((j for j in self.store.unfinished_reviews(pr_repo, number) if j["owner"] == owner), None):
             return busy
-        name = self.name_of(pr_repo)
-        if name and self.c.repos[name].review == "off":
+        name = self.name_of(pr_repo, owner)
+        if name and self.engine.repos_of(owner)[name].review == "off":
             raise Problem(f'Reviews are turned off for {name} (review = "off" in the config).')
         parent = parent or (name and self.store.by_pull(name, number, owner))
         return self.engine.submit(
@@ -195,8 +195,8 @@ class Reviews:
 
     def published(self, job, url, number):
         """Called when a coding job has opened a pull request."""
-        repo = self.c.repos[job["repo"]]
-        if repo.review == "auto":
+        repo = self.engine.repo(job)
+        if repo and repo.review == "auto":
             self.start(repo.github, number, f"Review {url}", True, f"review:{repo.github}#{number}", 1, job, url)
 
     def pushed(self, pr_repo, number):
@@ -213,7 +213,7 @@ class Reviews:
             return False
         self.looked[job["id"]] = time.monotonic()
         try:
-            pull = await asyncio.wait_for(self.github.pull(job["pr_repo"], job["pr_number"]), 10)
+            pull = await asyncio.wait_for(self.engine.github_of(job["owner"]).pull(job["pr_repo"], job["pr_number"]), 10)
             return pull["head"]["sha"] != job["review_commit"]
         except Exception as e:  # not worth losing a review for
             log.info("job %s: could not look for new commits: %s", job["id"], e)
@@ -235,9 +235,9 @@ class Reviews:
             (j for j in reversed(self.store.thread(job["thread_id"])) if j["kind"] == "code" and j["pr_url"]), None)
         if not about:
             raise Problem("There is no pull request to review yet.")
-        repo = self.c.repos.get(job["repo"])
+        repo = self.engine.repo(job)
         if about["kind"] == "code" and (not repo or not repo.github):
-            raise Problem(f"The repo {job['repo']} is no longer in the config.")
+            raise Problem(f"The repo {job['repo']} is no longer available.")
         post = about["post_review"] if about["kind"] == "review" else True
         return self.start(about["pr_repo"] or repo.github, about["pr_number"], f"Review {about['pr_url']}", post,
                           url=about["pr_url"], owner=about["owner"])
@@ -301,9 +301,10 @@ class Reviews:
         """Puts the pull request's code and its changes in the job's folder."""
         self.stale.discard(job["id"])
         self.looked[job["id"]] = time.monotonic()
-        pull = await self.github.pull(job["pr_repo"], job["pr_number"])
-        head, patch, files = await self.github.prepare_review(
-            job["pr_repo"], pull, folder / "in/repo.bundle", folder / "work.git", keep=bool(self.name_of(job["pr_repo"])))
+        hub = self.engine.github_of(job["owner"])
+        pull = await hub.pull(job["pr_repo"], job["pr_number"])
+        head, patch, files = await hub.prepare_review(
+            job["pr_repo"], pull, folder / "in/repo.bundle", folder / "work.git", keep=bool(self.name_of(job["pr_repo"], job["owner"])))
         (folder / "in/changes.patch").write_text(patch)
         (folder / "files.txt").write_text(files)
         coder = self.coder(job)
@@ -345,10 +346,12 @@ class Reviews:
             raise Problem("It is being posted right now.")
         self.engine.publishing.add(job["id"])
         try:
-            if not self.may_post(job["pr_repo"]):
+            if not self.may_post(job["pr_repo"], job["owner"]) and job["owner"]:
+                raise GitHubError(self.engine.github_of(job["owner"]).no_access(job["pr_repo"]))
+            if not self.may_post(job["pr_repo"], job["owner"]):
                 raise GitHubError(f'posting to {job["pr_repo"]} is not allowed. Add it to review_repos in config.local.toml, '
                                   "restart the dispatcher, and check that your GitHub token includes that repo")
-            url = await self.github.post_review(job["pr_repo"], job["pr_number"], job["review_commit"], job["id"],
+            url = await self.engine.github_of(job["owner"]).post_review(job["pr_repo"], job["pr_number"], job["review_commit"], job["id"],
                                                 lambda newer, with_comments: for_github(job, newer, with_comments))
             self.store.update(job["id"], review_url=url, pr_error=None)
         except Exception as e:

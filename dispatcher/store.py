@@ -235,6 +235,9 @@ class Store:
         return self._dict(self.db.execute(
             "SELECT * FROM jobs WHERE status='queued' ORDER BY background, created_at, rowid LIMIT 1").fetchone())
 
+    def unfinished(self, owner):
+        return [self._dict(r) for r in self.db.execute("SELECT * FROM jobs WHERE owner=? AND finished_at IS NULL", (owner,))]
+
     def active(self):
         return [self._dict(r) for r in self.db.execute("SELECT * FROM jobs WHERE status IN (?,?,?)", ACTIVE)]
 

@@ -21,7 +21,7 @@ MODEL = "coding-agent"
 JOB_ID = r"\d{8}-\d{6}-[0-9a-f]{6}"
 COMMAND = re.compile(rf"/?(help|list|status|diff|log|cancel|pr|review|post)(?:\s+`?({JOB_ID})`?)?[.!?]?", re.I)
 # What somebody without any repo can still do with jobs of their own.
-OWN = re.compile(rf"/?(?:help|list|(?:status|diff|log|cancel)(?:\s+`?{JOB_ID}`?)?)[.!?]?", re.I)
+OWN = re.compile(rf"/?(?:help|list|repos|(?:status|diff|log|cancel)(?:\s+`?{JOB_ID}`?)?)[.!?]?", re.I)
 FIX = re.compile(rf"/?(?:please\s+)?fix\s+(?:(?:finding|number|the)s?\s+)?({review.CHOICE})(?:\s+(?:findings?|ones?|problems?))?(?:\s+please)?[.!]?", re.I)
 # "please post those comments to the PR", but only as a whole message.
 POST = re.compile(r"(?:please\s+|(?:can|could)\s+you\s+(?:please\s+)?)?post\s+(?:it|them|this|that|(?:(?:the|this|these|those|your|all)\s+)*"
@@ -58,6 +58,8 @@ conversation, and an open pull request is updated. You can also send:
 - `/plan <task>`: get a plan first. Reply to change it, or send `go` to have it built
 - `/new <task>`: start something unrelated
 - `/repo <name> <task>`: start a job in a specific repo
+- `/repos`: the repos you can use
+- `/connect`, `/disconnect`: your own GitHub account, if somebody else runs this machine
 - `list`: recent jobs
 
 One message can ask for work in several repos: "fix the login bug in webshop, and add a --json option to tools". Each repo gets
@@ -116,7 +118,7 @@ class Chat:
         self.c, self.engine, self.store, self.reviews = cfg, engine, engine.store, engine.reviews
         self.user, self.owner = user, user.owner
         self.repos = engine.repos_of(self.owner)
-        self.default_repo = "" if self.owner else cfg.default_repo
+        self.account = engine.account(self.owner) if self.owner else None
 
     async def reply(self, messages):
         """Yields the answer to a conversation, piece by piece.
@@ -125,13 +127,18 @@ class Chat:
         to the next answer, below its first line, which must stay first because it names the job.
         """
         asked = [text_of(m) for m in messages if m.get("role") == "user"]
+        if asked and (m := re.fullmatch(r"/?(connect|disconnect)[.!]?", asked[-1], re.I)):
+            async for piece in getattr(self, "_" + m[1].lower())():
+                yield piece
+            return
+        looking = self.account.find_repos(now=not self.repos) if self.account else self.engine.find_repos()
+        try:
+            await asyncio.wait_for(asyncio.shield(looking), 5)
+        except TimeoutError:
+            pass  # it goes on in the background
         if self.owner and not self.repos and not (asked and OWN.fullmatch(asked[-1])):
             yield self._welcome()
             return
-        try:
-            await asyncio.wait_for(asyncio.shield(self.engine.find_repos()), 5)
-        except TimeoutError:
-            pass  # it goes on in the background
         wanted = bool(asked) and bool(re.fullmatch(r"/?status[.!?]?", asked[-1], re.I))
         news = "\n---\n\n".join(filter(None, (self._news(job, messages, wanted) for job in self._jobs_in(messages))))
         async for piece in self._reply(messages):
@@ -142,12 +149,71 @@ class Chat:
         if news:
             yield f"\n---\n{news}"
 
+    @property
+    def default_repo(self):
+        return self.account.default_repo if self.account else self.c.default_repo
+
     def _welcome(self):
         """For somebody who is signed in but has no repo to work in. Nothing may start, not even a review by link."""
-        return (f"Hello{' ' + fence_inline(self.user.name) if self.user.name else ''}. You are signed in, but you cannot start jobs yet, because this "
-                "system cannot use your own GitHub account yet. Nothing was started.\n\n"
+        hello = f"Hello{' ' + fence_inline(self.user.name) if self.user.name else ''}. "
+        if self.account.connected():
+            return hello + "Nothing was started, because " + self._choose_repos()
+        if self.c.github_app:
+            return (hello + "To start, connect your own GitHub account: send `/connect`. Nothing was started.\n\nThe coding agent then works in the repos "
+                    "you choose and opens pull requests from your account. The person who runs this machine can see your jobs and their code.\n")
+        return (hello + "You are signed in, but you cannot start jobs yet, because nobody has set up the GitHub App for it. Nothing was started.\n\n"
                 f"Your Open WebUI id is `{self.user.id}`. If this is your machine, put `owner = \"{self.user.id}\"` under `[chat]` in "
                 "config.local.toml and restart the dispatcher.\n")
+
+    def _choose_repos(self):
+        return (f"the app has no access to any repo that you can change. [Choose the repos]({self.account.install_url}) on GitHub, and then send "
+                "`/repos` here.\n")
+
+    def _list_repos(self):
+        if not self.repos:
+            return "You have no repos here. " + ("" if not self.account else "So far " + self._choose_repos() if self.account.connected() else "Send `/connect` first.")
+        rows = [f"- `{name}`" + (" (used if you name none)" if name == self.default_repo else "") for name in self.repos]
+        return "\n".join(rows) + "\n\n" + (f"Send `/repo <name>` to choose the one to use if you name none. [Add or remove repos]({self.account.install_url}).\n"
+                                          if self.account else "")
+
+    async def _connect(self):
+        if not self.account or not self.c.github_app:
+            yield ("You use the GitHub token that was saved with `./agentctl github-token`, so there is nothing to connect." if not self.account else
+                   self._welcome())
+            return
+        if not self.account.connected():
+            try:
+                code = await self.account.connect()
+            except github.GitHubError as e:
+                yield f"That did not work: {fence_inline(str(e))}"
+                return
+            yield (f"1. Open [github.com/login/device](https://github.com/login/device) and enter this code: **`{code}`**\n"
+                   "2. Check that you are signed in to your own account there, and allow the access.\n\nThe code is only for you and works for 15 minutes. "
+                   "I am waiting, and you can also close this chat.\n")
+            quiet = time.monotonic()
+            while not self.account.waiting.done():
+                await asyncio.sleep(0.5)
+                if time.monotonic() - quiet > KEEPALIVE_S:
+                    quiet = time.monotonic()
+                    yield ""
+            if not self.account.connected():
+                yield f"\n❌ {fence_inline(self.account.problem or 'The connection was stopped')}. Send `/connect` to try again.\n"
+                return
+            yield "\n"
+        else:
+            await self.account.find_repos(now=True)
+        yield f"✅ Connected as **{self.account.login or 'unknown'}**.\n\n" + (
+            self._list_repos() if self.repos else "One more step: " + self._choose_repos())
+
+    async def _disconnect(self):
+        if not self.account or not self.account.connected() and not self.account.saved:
+            yield "You have not connected a GitHub account."
+            return
+        stopped = len(self.store.unfinished(self.owner))
+        await self.engine.disconnect(self.owner)
+        yield ("Disconnected. Your tokens and the copies of your repos are deleted here" + (f", and {stopped} job(s) are being cancelled" if stopped else "")
+               + ". The results of earlier jobs stay for a while.\n\nTo take the access back on GitHub as well, revoke the app at "
+               "[github.com/settings/apps/authorizations](https://github.com/settings/apps/authorizations).\n")
 
     def _news(self, job, messages, again):
         """The result of the newest review, if this chat has not shown it yet or you ask again."""
@@ -188,6 +254,19 @@ class Chat:
         current = jobs[0] if jobs else None
         reviewed = self.reviews.latest(current) if current else None
 
+        if re.fullmatch(r"/?repos[.!?]?", text, re.I):
+            yield self._list_repos()
+            return
+        if m := re.fullmatch(r"/repo\s+(\S+)", text):
+            chosen = split.find(self.repos, m[1])
+            if not chosen:
+                yield f"There is no repo called {fence_inline(m[1])}. Send `/repos` to see them."
+            elif not self.account:
+                yield f"To use `{chosen}` whenever you name no repo, set `default_repo` in config.local.toml. For one job, send `/repo {chosen} <task>`."
+            else:
+                await self.account.choose(chosen)
+                yield f"From now on I use `{chosen}` if you name no repo."
+            return
         if POST.fullmatch(text) and reviewed:
             text = "post"
         if reviewed and (m := FIX.fullmatch(text)):
@@ -223,7 +302,7 @@ class Chat:
         elif m := re.match(r"/repo\s+(\S+)\s+(.+)", text, re.S):
             fresh, repo, task = True, split.find(self.repos, m[1]) or m[1], m[2]
             if repo not in self.repos:
-                await self.engine.find_repos()
+                await (self.account.find_repos(now=True) if self.account else self.engine.find_repos())
                 repo = split.find(self.repos, m[1]) or m[1]
         asked = not fresh and current["status"] == "needs_input"  # then even "ok" is an answer
         kind, task = as_request(None if fresh else current, task)
@@ -238,15 +317,16 @@ class Chat:
             return
         if not text.startswith("/repo") and task and not (task == text and POLITE.fullmatch(task)) and task not in (GO_TASK, PLAN_TASK):
             new, here = text.startswith("/new"), None if fresh else current["repo"]
-            reviewed_repo = self.reviews.name_of(about["pr_repo"]) if about and fresh and not new else None
+            reviewed_repo = self.reviews.name_of(about["pr_repo"], self.owner) if about and fresh and not new else None
             names = set(split.named(self.repos, task))
             if about and fresh and not new and names <= {reviewed_repo}:
                 # After the review of a pull request that is not from this chat: is this about that, or about the work before it?
                 if names or ABOUT_REVIEW.search(task):
                     repo = reviewed_repo
                     if not repo:
-                        yield (f"Nothing was started. I cannot change {fence_inline(about['pr_repo'])}, because it is not one of my repos. To allow "
-                               "it, add it to `more_repos` in config.local.toml.")
+                        yield (f"Nothing was started. I cannot change {fence_inline(about['pr_repo'])}, because it is not one of "
+                               + (f"your repos here. [Choose the repos]({self.account.install_url})." if self.account else
+                                  "my repos. To allow it, add it to `more_repos` in config.local.toml."))
                         return
                 elif earlier := self._talks(messages):
                     current, about, fresh = list(earlier.values())[-1], None, False
@@ -271,6 +351,8 @@ class Chat:
                    "finished, or send `cancel` first. `status` shows its progress.")
         elif (about or not fresh) and (not task or POLITE.fullmatch(task) and not asked):
             yield "Nothing was started. " + ("Send `go` to have the plan built. " if kind == "plan" else "") + "Reply with a change you would like, or `/new <task>` for something unrelated."
+        elif not repo:
+            yield f"Nothing was started, because I do not know which repo you mean. Name it, or send `/repo <name>` to always use that one.\n\n{self._list_repos()}"
         elif repo not in self.repos:
             yield f"There is no repo called {fence_inline(repo)}. Choose one of: {', '.join(f'`{r}`' for r in self.repos)}."
         elif fresh and len(task.split()) < (2 if task.endswith("?") else 4):
@@ -316,10 +398,11 @@ class Chat:
 
     async def _in_repos(self, text, kind, default, talks):
         """Starts a job in every repo that a message asks for, or goes on with this chat's work there."""
+        default = default or next(iter(split.named(self.repos, text)))
         # Only the repos that this can be about, so that the model cannot pick one just because its name fits.
         choices = {n: self.repos[n] for n in [*split.named(self.repos, text), *talks, default] if n in self.repos}
         try:
-            parts, missing = await split.split(self.c.model_url, choices, text, default,
+            parts, missing = ({default: text}, []) if len(choices) == 1 else await split.split(self.c.model_url, choices, text, default,
                                                [(r, github.heading(self.store.request(j))) for r, j in talks.items()])
         except split.Unclear:
             yield "Nothing was started, because I could not tell which repo you mean. Please start with `/repo <name>`."

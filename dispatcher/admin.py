@@ -136,6 +136,10 @@ class Admin:
         named = next((j for j in jobs if j["title"]), jobs[0])
         return github.heading(named) or named["id"]
 
+    def _user(self, job):
+        """Whose job it is, or "" for yours."""
+        return job["owner"] and next((u["name"] for u in self.store.users() if u["id"] == job["owner"]), "") or job["owner"]
+
     def _working(self, job, jobs):
         doing = None
         if job["status"] == "running":
@@ -144,19 +148,19 @@ class Admin:
         elif job["status"] == "queued":
             doing = self.engine.waiting_reason
         return {**{k: job[k] for k in ("id", "thread_id", "repo", "kind", "status", "created_at", "started_at", "repair",
-                                       "pr_number", "cancel_requested")}, "name": self._name(jobs), "doing": doing and doing[:300]}
+                                       "pr_number", "cancel_requested")}, "name": self._name(jobs), "user": self._user(job), "doing": doing and doing[:300]}
 
     def _row(self, jobs):
         main = self.current(jobs[-1], jobs) or jobs[-1]
         return {**{k: main[k] for k in ("id", "thread_id", "repo", "kind", "status", "agent_seconds", "files_changed",
                                         "lines_added", "lines_removed", "pr_url", "pr_number")},
-                "created_at": jobs[-1]["created_at"], "name": self._name(jobs), "needs": self._needs(main, jobs),
+                "created_at": jobs[-1]["created_at"], "name": self._name(jobs), "user": self._user(main), "needs": self._needs(main, jobs),
                 "busy": any(j["status"] not in FINISHED for j in jobs)}
 
     def _needs(self, main, jobs):
         """Why a conversation waits for you, or None."""
         last = jobs[-1]
-        if last["dismissed"] or any(j["status"] not in FINISHED for j in jobs):
+        if last["owner"] or last["dismissed"] or any(j["status"] not in FINISHED for j in jobs):
             return None
         if last["kind"] == "review" and last["id"] != main["id"] or main["kind"] == "review":
             if last["pr_error"]:
@@ -188,7 +192,7 @@ class Admin:
     def thread(self, job):
         jobs = self.store.thread(job["thread_id"])
         main, seen = self.current(job, jobs), self.engine.reviews.latest(jobs[-1])
-        repo = self.c.repos.get(main["repo"]) if main else None
+        repo = self.c.repos.get(main["repo"]) if main and not main["owner"] else None
         busy, reviewing = self.engine.working_on(job["thread_id"]), self.engine.reviews.running(job)
         findings = seen and seen["finished_at"] and seen["findings"]
         can = {
@@ -196,12 +200,12 @@ class Admin:
             "go": bool(repo and not busy and (main["status"] == "needs_input" or main["kind"] == "plan")),
             "pr": bool(repo and repo.github and not busy and main["kind"] == "code" and not main["pr_url"]
                        and main["status"] in ("succeeded", "tests_failed")),
-            "review": bool(not busy and not reviewing and any(j["pr_url"] for j in jobs)
+            "review": bool(not jobs[0]["owner"] and not busy and not reviewing and any(j["pr_url"] for j in jobs)
                            and (main is None or repo and repo.github and repo.review != "off")),
             "fix": bool(findings and findings["items"] and repo and not busy),
-            "post": bool(findings and not seen["review_url"] and self.engine.reviews.may_post(seen["pr_repo"])),
+            "post": bool(findings and not seen["owner"] and not seen["review_url"] and self.engine.reviews.may_post(seen["pr_repo"], "")),
         }
         row = self._row(jobs)
-        return {"name": row["name"], "needs": row["needs"], "can": can, "main": main and main["id"], "review": seen and seen["id"],
+        return {"name": row["name"], "user": row["user"], "needs": row["needs"], "can": can, "main": main and main["id"], "review": seen and seen["id"],
                 "again": {"repo": main["repo"], "task": self.store.asked(main), "plan": main["kind"] == "plan"} if repo else None,
                 "jobs": [{k: v for k, v in j.items() if k != "idempotency_key"} for j in jobs]}

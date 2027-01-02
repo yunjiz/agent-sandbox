@@ -1,6 +1,6 @@
 """Fetches code from GitHub and turns checked results into pull requests.
 
-This runs outside the sandbox and is the only code that uses the GitHub token.
+This runs outside the sandbox and is the only code that uses a GitHub token: yours, or for jobs of other users theirs (accounts.py).
 """
 import asyncio
 import base64
@@ -158,6 +158,8 @@ async def pack(work, branch, base, start, bundle):
 
 
 class GitHub:
+    no_token = "there is no GitHub token; run ./agentctl github-token"
+
     def __init__(self, folder, token_file, api="https://api.github.com", web="https://github.com"):
         self.folder, self.token_file, self.api, self.web = folder, token_file, api, web
         self.locks = {}
@@ -166,12 +168,16 @@ class GitHub:
     def token(self):
         return read_token(self.token_file)
 
+    def connected(self):
+        """Whether there is a token, without making sure that it works."""
+        return bool(self.token())
+
     def _lock(self, repo):
         return self.locks.setdefault(repo, asyncio.Lock())
 
     async def _git(self, copy, *args, env=None):
         settings = {}
-        if token := self.token():
+        if token := await asyncio.to_thread(self.token):
             login = base64.b64encode(f"x-access-token:{token}".encode()).decode()
             settings[f"http.{self.web}/.extraHeader"] = f"Authorization: Basic {login}"
         return await git(copy, *args, env=env, settings=settings)
@@ -197,21 +203,30 @@ class GitHub:
         found, page = [], 1
         while page <= 10:
             some = self.request("GET", f"/user/repos?per_page=100&page={page}")
-            found += [{"name": r["full_name"], "branch": r["default_branch"], "about": " ".join(clean(r.get("description")).split()),
-                       "fork": bool(r.get("fork"))}
-                      for r in some if (r.get("permissions") or {}).get("push") and not r.get("archived")]
+            found += [self.about(r) for r in some if self.usable(r)]
             if len(some) < 100:
                 break
             page += 1
         return found
+
+    @staticmethod
+    def usable(r):
+        return bool((r.get("permissions") or {}).get("push") and not r.get("archived"))
+
+    @staticmethod
+    def about(r):
+        return {"name": r["full_name"], "branch": r["default_branch"], "about": " ".join(clean(r.get("description")).split()),
+                "fork": bool(r.get("fork"))}
+
+    def no_access(self, repo):
+        return f"your GitHub token may not change {repo}. Give it access at https://github.com/settings/personal-access-tokens"
 
     async def check_access(self, repo, job_id):
         """Raises an error if the token may not push to a repo. Sends nothing."""
         try:
             await self._git(self._copy(repo), "push", "-q", "--dry-run", f"{self.web}/{repo}.git", f"HEAD:refs/heads/agent/{job_id}")
         except GitHubError as e:
-            raise GitHubError(f"your GitHub token may not change {repo}. Give it access at "
-                              f"https://github.com/settings/personal-access-tokens ({str(e)[:200]})") from None
+            raise GitHubError(f"{self.no_access(repo)} ({str(e)[:200]})") from None
 
     async def pull(self, repo, number):
         return await asyncio.to_thread(self.request, "GET", f"/repos/{repo}/pulls/{number}")
@@ -276,8 +291,8 @@ class GitHub:
 
     async def post_review(self, repo, number, commit, job_id, write):
         """Posts a review that neither approves nor blocks. Safe to repeat. Returns its address."""
-        if not self.token():
-            raise GitHubError("there is no GitHub token; run ./agentctl github-token")
+        if not self.connected():
+            raise GitHubError(self.no_token)
         return await asyncio.to_thread(self._post_review, repo, number, commit, job_id, write)
 
     def _post_review(self, repo, number, commit, job_id, write):
@@ -334,8 +349,8 @@ class GitHub:
 
         Safe to repeat: the same job always gives the same commit, branch and pull request.
         """
-        if not self.token():
-            raise GitHubError("there is no GitHub token; run ./agentctl github-token")
+        if not self.connected():
+            raise GitHubError(self.no_token)
         copy, name, ref = self._copy(repo), f"agent/{job['id']}", f"refs/agent/{job['id']}"
         async with self._lock(repo):
             await self._git(copy, "fetch", "-q", "--no-tags", str(bundle), f"+refs/heads/{name}:{ref}")
@@ -352,8 +367,8 @@ class GitHub:
 
         Safe to repeat. Your own commits, title and description are never changed.
         """
-        if not self.token():
-            raise GitHubError("there is no GitHub token; run ./agentctl github-token")
+        if not self.connected():
+            raise GitHubError(self.no_token)
         pull = await self.pull(repo, number)
         if not self.may_add_to(repo, pull):
             raise GitHubError(f"pull request {number} was merged or closed while the agent worked. "

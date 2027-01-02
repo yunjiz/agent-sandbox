@@ -240,11 +240,11 @@ function overview(o) {
       h("a", { href: `#/job/${t.id}` }, "Open"), action("Dismiss", () => call(`api/jobs/${t.id}/dismiss`, {})))))],
     h("h2", {}, "Running ", h("span", { class: "count" }, String(o.working.length))),
     h("div", { class: "card" }, o.working.length ? o.working.map((j) => h("div", { class: "row" }, icon(j.status),
-      h("div", { class: "what" }, name(j), h("span", { class: "more" }, [j.repo, j.kind === "review" ? `review of #${j.pr_number}` : j.repair ? `attempt ${j.repair + 1}` : "", state(j.status)[1], j.doing].filter(Boolean).join(" · "))),
+      h("div", { class: "what" }, name(j), h("span", { class: "more" }, [j.user, j.repo, j.kind === "review" ? `review of #${j.pr_number}` : j.repair ? `attempt ${j.repair + 1}` : "", state(j.status)[1], j.doing].filter(Boolean).join(" · "))),
       h("span", { class: "side", "data-since": String(j.started_at || j.created_at) }, clock(Date.now() / 1000 - (j.started_at || j.created_at))), stop(j))) : h("div", { class: "pad small" }, "Nothing is running.")),
     h("div", { class: "bar title" }, h("h2", {}, "Recent"), h("span", { class: "push" }), choose("repo", "All repos", unique("repo")), choose("status", "All results", unique("status"), (s) => state(s)[1])),
     h("div", { class: "card" }, recent.length ? recent.slice(0, opened.has("recent") ? recent.length : RECENT).map((t) => h("div", { class: "row" }, icon(t.status),
-      h("div", { class: "what" }, name(t), h("span", { class: "more" }, `${t.repo} · ${t.kind === "plan" ? "plan, " : t.kind === "review" ? "review, " : ""}${state(t.status)[1]} · ${ago(t.created_at)}`)),
+      h("div", { class: "what" }, name(t), h("span", { class: "more" }, `${t.user ? t.user + " · " : ""}${t.repo} · ${t.kind === "plan" ? "plan, " : t.kind === "review" ? "review, " : ""}${state(t.status)[1]} · ${ago(t.created_at)}`)),
       h("span", { class: "side" }, [clock(t.agent_seconds), changes(t)].filter(Boolean).join(" · ")), t.pr_url && link(t.pr_url, `PR #${t.pr_number}`))) : h("div", { class: "pad small" }, "No jobs here yet.")),
     recent.length > RECENT && !opened.has("recent") && h("div", { class: "bar" }, h("button", { type: "button", onclick: () => { opened.add("recent"); shown = ""; refresh(); } }, `Show all ${recent.length}`)),
     h("h2", {}, "Last 30 days"), numbers(o.stats)];
@@ -280,7 +280,7 @@ function findings(job) {
 
 function message(job, t, latest) {
   const [, words, colour] = state(job.status), done = Boolean(job.finished_at), key = `reply-${t.jobs[0].thread_id}`;
-  const asked = h("div", { class: "said mine" }, h("div", { class: "who" }, job.repair ? `Automatic repair, attempt ${job.repair + 1}` : job.kind === "review" ? "Review" : "You", h("span", {}, ago(job.created_at)), h("span", {}, job.id)),
+  const asked = h("div", { class: "said mine" }, h("div", { class: "who" }, job.repair ? `Automatic repair, attempt ${job.repair + 1}` : job.kind === "review" ? "Review" : t.user || "You", h("span", {}, ago(job.created_at)), h("span", {}, job.id)),
     job.kind !== "review" && (job.repair ? h("details", {}, h("summary", {}, "What the agent was told"), h("pre", {}, job.task)) : h("div", { class: "card pad text" }, h("p", {}, job.task))));
   const facts = [clock(job.agent_seconds), job.steps && `${job.steps} steps`, job.output_tokens && `${short(job.input_tokens + job.output_tokens)} tokens`, job.files_changed && `${job.files_changed} file${job.files_changed === 1 ? "" : "s"} ${changes(job)}`];
   const live = h("div", { class: "small", "data-progress": done ? null : job.id });
@@ -314,7 +314,7 @@ function thread(t) {
     can.review && action("Review again", () => call("api/reviews", { target: t.main || last.id })),
     t.again && h("button", { type: "button", onclick: () => compose(t.again) }, "Start over"),
     t.needs && action("Dismiss", () => call(`api/jobs/${last.id}/dismiss`, {}))].filter(Boolean);
-  return [h("p", {}, h("a", { href: "#/" }, "← All jobs")), h("h2", {}, t.name, " ", h("span", { class: "count" }, last.repo)), t.jobs.map((j) => message(j, t, j.id === t.main)),
+  return [h("p", {}, h("a", { href: "#/" }, "← All jobs")), h("h2", {}, t.name, " ", h("span", { class: "count" }, last.repo)), t.user && h("p", { class: "small" }, `This belongs to ${t.user}. You can look at it and stop it, but only they can go on with it.`), t.jobs.map((j) => message(j, t, j.id === t.main)),
     (can.reply || extra.length > 0) && h("div", { class: "card pad" },
       can.reply && field(key, { "aria-label": "Reply", placeholder: main.status === "needs_input" ? "Your answer" : main.kind === "plan" ? "What to change in the plan" : "What to change or do next" }),
       h("div", { class: "bar" }, extra, h("span", { class: "push" }), can.go && action(main.kind === "plan" && main.status !== "needs_input" ? "Build it" : "You decide", send(() => "go")),

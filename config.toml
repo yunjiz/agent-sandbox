@@ -11,6 +11,8 @@ host = "172.17.0.1"
 port = 8091
 # users = true              # let Open WebUI say who is asking, and keep everybody's jobs apart. See the README first.
 # owner = "..."             # your own Open WebUI user id. Everybody else is a guest.
+# github_app = "my-agents"  # the GitHub App that guests connect their own account with. See the README.
+# github_client_id = "Iv23..."
 
 [limits]
 max_running = 6             # jobs at the same time
