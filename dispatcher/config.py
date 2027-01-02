@@ -90,6 +90,8 @@ class Config:
     model_url: str = "http://127.0.0.1:8000/v1/models"
     chat_host: str = ""        # empty: no chat access
     chat_port: int = 8091
+    chat_users: bool = False   # whether the chat app says who is asking, see users.py. Otherwise everybody there is you
+    chat_owner: str = ""       # your own user id in the chat app
     default_repo: str = ""
     review_repos: tuple[str, ...] = ()  # more GitHub repos where a review may be posted if you ask
     more_repos: tuple[str, ...] = ()    # GitHub repos that jobs may change without a section of their own
@@ -107,6 +109,10 @@ class Config:
         for name in ("coding_thinking", "review_thinking"):
             if type(n := getattr(self, name)) is not int or n < 0:
                 raise ValueError(f"{name} must be a number from 0, not {n!r}")
+        if type(self.chat_users) is not bool or not isinstance(self.chat_owner, str):
+            raise ValueError("in [chat], users must be true or false, and owner an Open WebUI user id")
+        if self.chat_owner and not self.chat_users:
+            raise ValueError("in [chat], owner only works together with users = true")  # or everybody would still count as you
         if not isinstance(self.review_repos, (list, tuple)) or not all(re.fullmatch(NAME, str(r)) for r in self.review_repos):
             raise ValueError('review_repos must be a list like ["owner/name"]')
         if not isinstance(self.more_repos, (list, tuple)) or not all(re.fullmatch(f"{NAME}|{PATTERN}", str(r)) for r in self.more_repos):
@@ -138,7 +144,8 @@ def load(path) -> Config:
     }
     chat = raw.get("chat", {})
     if chat.get("enabled"):
-        values |= {"chat_host": chat.get("host", "172.17.0.1"), "chat_port": chat.get("port", 8091)}
+        values |= {"chat_host": chat.get("host", "172.17.0.1"), "chat_port": chat.get("port", 8091),
+                   "chat_users": chat.get("users", False), "chat_owner": chat.get("owner", "")}
     values["default_repo"] = raw.get("default_repo", "")
     values["review_repos"] = raw.get("review_repos", ())
     values["more_repos"] = raw.get("more_repos", ())

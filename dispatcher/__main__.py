@@ -10,11 +10,11 @@ from contextlib import asynccontextmanager
 
 import uvicorn
 from fastapi import APIRouter, Body, Depends, FastAPI, Header, HTTPException, Query, Request, Response
-from fastapi.responses import PlainTextResponse, StreamingResponse
+from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
-from . import admin, chat, config, results
-from .engine import Engine
+from . import admin, chat, config, results, users
+from .engine import Engine, NotAllowed
 from .review import CHOICE, Problem, find_link
 from .split import find as find_repo
 from .store import FINISHED, Conflict
@@ -62,6 +62,7 @@ def create_app(cfg, make_engine=Engine, make_admin=admin.Admin):
         state["token"] = load_token(cfg.data_dir / "token")
         # The chat app gets its own key, which only works for /v1.
         state["chat_key"] = load_token(cfg.data_dir / "chat-key") if cfg.chat_host else secrets.token_hex(32)
+        state["users"] = users.Users(cfg, state["engine"].store, load_token(cfg.data_dir / "user-key") if cfg.chat_users else "")
         state["admin"] = make_admin(cfg, state["engine"], state["token"])
         await state["engine"].start()
         yield
@@ -83,6 +84,10 @@ def create_app(cfg, make_engine=Engine, make_admin=admin.Admin):
     app = FastAPI(title="Agent dispatcher", lifespan=lifespan, dependencies=[Depends(signed_in)],
                   docs_url=None, redoc_url=None, openapi_url=None)
     api = APIRouter()
+
+    @app.exception_handler(NotAllowed)
+    async def not_allowed(_, e):
+        return JSONResponse({"detail": str(e)}, 409)
 
     def find(job_id):
         job = state["engine"].store.get(job_id)
@@ -216,11 +221,15 @@ def create_app(cfg, make_engine=Engine, make_admin=admin.Admin):
             {"id": chat.MODEL, "object": "model", "created": 0, "owned_by": "agent-sandbox"}]}
 
     @app.post("/v1/chat/completions")
-    async def completions(body: dict = Body()):
+    async def completions(request: Request, body: dict = Body()):
+        try:
+            user = state["users"].signed_in(request.headers.get(users.HEADER))
+        except users.Unsigned as e:
+            raise HTTPException(401, f"Nothing was started: {e}")
         messages = [m for m in body.get("messages") or [] if isinstance(m, dict)]
         if not body.get("stream"):
             return chat.as_message(chat.background_reply(chat.text_of(messages[-1]) if messages else ""))
-        pieces = chat.Chat(cfg, state["engine"]).reply(messages)
+        pieces = chat.Chat(cfg, state["engine"], user).reply(messages)
         return StreamingResponse(chat.as_stream(pieces), media_type="text/event-stream")
 
     @api.get("/jobs/{job_id}/progress")

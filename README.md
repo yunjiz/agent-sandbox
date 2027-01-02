@@ -151,8 +151,24 @@ In Open WebUI, go to Admin Panel > Settings > Connections and add an OpenAI-comp
 Then choose the `coding-agent` model and describe a task. When it has finished, reply in the same chat to ask for changes. Send `help` to see the other commands.
 Closing the chat, or pressing stop, does not stop the job; send `cancel` for that.
 
-**Anyone who can use this model in Open WebUI can start jobs and open pull requests.** Keep the model
-private to people you trust. If Open WebUI is on the internet, put a second login in front of it.
+**Without the next step, anyone who can use this model in Open WebUI counts as you** and can start jobs and open pull requests. Keep
+the model private. If Open WebUI is on the internet, put a second login in front of it.
+
+### Several users
+Open WebUI can tell the dispatcher who sent a message, in a signed header. Then every job has an owner, and nobody can see, continue
+or stop the jobs of somebody else. Guests cannot start jobs yet: that needs their own GitHub account, which comes next.
+
+1. In `config.local.toml`, add `users = true` under `[chat]` and restart the dispatcher. It creates the secret `data/user-key`. Until
+   step 2 is done, the chat answers with an error, because nobody is signed.
+2. Create the Open WebUI container again with the options it had before, including its data volume, and these two more:
+   ```sh
+   -e ENABLE_FORWARD_USER_INFO_HEADERS=true -e FORWARD_USER_INFO_HEADER_JWT_SECRET="$(cat data/user-key)"
+   ```
+3. Send any message to `coding-agent`. The reply shows your Open WebUI id. Add `owner = "<that id>"` under `[chat]` and restart the
+   dispatcher. You have all your repos and earlier jobs again, and everybody else is a guest.
+
+`agentctl` and the admin page are for you, who run the machine. They show the jobs of all users. Open WebUI sends the signed header
+to all its model connections, so only add connections you trust while this is on.
 
 ### Admin page
 `./agentctl admin` shows the address and the token to sign in with. The page lists what needs you (questions, plans, failures and
@@ -214,6 +230,7 @@ The check never gets this access, so tests that need a live website will fail th
 | `image/languages/` | Settings that make Maven, Gradle and Cargo use those mirrors |
 | `proxy/internet.py` | Optional access to websites, per job |
 | `dispatcher/chat.py` | Makes jobs available as a chat model |
+| `dispatcher/users.py` | Who is asking: checks the user that Open WebUI signed |
 | `dispatcher/split.py` | Which repos a message is about, and what to do in each |
 | `dispatcher/admin.py`, `dispatcher/static/` | The admin page: signing in, what it shows, and the page itself |
 | `image/run-task.sh` | What happens inside a sandbox |

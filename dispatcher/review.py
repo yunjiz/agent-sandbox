@@ -179,18 +179,19 @@ class Reviews:
 
     # Each of these checks and submits without an await in between, like Engine.working_on.
 
-    def start(self, pr_repo, number, task, post, key=None, background=0, parent=None, url=None):
-        """Queues a review, or returns the one that is already under way for this pull request."""
-        if busy := self.store.unfinished_review(pr_repo, number):
+    def start(self, pr_repo, number, task, post, key=None, background=0, parent=None, url=None, owner=""):
+        """Queues a review, or returns the owner's one that is already under way for this pull request."""
+        owner = parent["owner"] if parent else owner
+        if busy := next((j for j in self.store.unfinished_reviews(pr_repo, number) if j["owner"] == owner), None):
             return busy
         name = self.name_of(pr_repo)
         if name and self.c.repos[name].review == "off":
             raise Problem(f'Reviews are turned off for {name} (review = "off" in the config).')
-        parent = parent or (name and self.store.by_pull(name, number))
+        parent = parent or (name and self.store.by_pull(name, number, owner))
         return self.engine.submit(
             name or pr_repo, task, self.c.review_timeout_s, key, parent["id"] if parent else None, "review",
             pr_repo=pr_repo, pr_number=number, pr_url=url or f"https://github.com/{pr_repo}/pull/{number}",
-            background=background, post_review=int(post))[0]
+            background=background, post_review=int(post), owner=owner)[0]
 
     def published(self, job, url, number):
         """Called when a coding job has opened a pull request."""
@@ -200,8 +201,7 @@ class Reviews:
 
     def pushed(self, pr_repo, number):
         """Called when a coding job has added to a pull request."""
-        if job := self.store.unfinished_review(pr_repo, number):
-            self.stale.add(job["id"])
+        self.stale.update(job["id"] for job in self.store.unfinished_reviews(pr_repo, number))
 
     async def outdated(self, job):
         """Whether the pull request has newer code than a running review looks at. Called every second."""
@@ -240,7 +240,7 @@ class Reviews:
             raise Problem(f"The repo {job['repo']} is no longer in the config.")
         post = about["post_review"] if about["kind"] == "review" else True
         return self.start(about["pr_repo"] or repo.github, about["pr_number"], f"Review {about['pr_url']}", post,
-                          url=about["pr_url"])
+                          url=about["pr_url"], owner=about["owner"])
 
     def latest(self, job):
         """The newest review of what this job is about, or None."""

@@ -103,6 +103,10 @@ class Cancelled(Exception):
     pass
 
 
+class NotAllowed(Exception):
+    """Somebody else's job in a repo that only you may use."""
+
+
 class Engine:
     def __init__(self, config: Config):
         self.c = config
@@ -237,7 +241,15 @@ class Engine:
         self.waiting_reason = PAUSED if on else None
         self._wake.set()
 
+    def repos_of(self, owner):
+        """The repos somebody may work in. Yours are fetched and changed with your GitHub token, so nobody else gets them."""
+        return {} if owner else self.c.repos
+
     def submit(self, repo, task, timeout_s, key, parent_id=None, kind="code", **more):
+        parent = self.store.get(parent_id) if parent_id else None
+        owner = parent["owner"] if parent else more.get("owner") or ""
+        if owner and repo not in self.repos_of(owner):  # the last line of defence: the chat has already said no
+            raise NotAllowed(f"the owner of this job may not use the repo '{repo}'")
         job, created = self.store.add(repo, task, timeout_s, key, parent_id, kind, **more)
         self._wake.set()
         return job, created
