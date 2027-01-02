@@ -58,9 +58,24 @@ ADDED = {
     "background": "INTEGER NOT NULL DEFAULT 0",  # 1: nobody asked for it, so it lets other jobs go first
     "restarts": "INTEGER NOT NULL DEFAULT 0",    # times it began again because of new commits or a reboot
     "title": "TEXT",                         # what the agent calls its change, for the pull request. Untrusted
+    "via": "TEXT",                           # "page" if you sent it from the admin page, so that the chat can follow
+    "dismissed": "INTEGER NOT NULL DEFAULT 0",  # 1: no longer listed under "Needs you" on the admin page
     "start_note": "TEXT",                    # for you: why a follow-up did not build on the earlier work
 }
 KINDS = ("code", "plan", "review")
+
+
+def outcome(job, repaired=False):
+    """How a coding job counts: "succeeded", "failed", "other" or None while it runs.
+
+    Other are cancelled jobs, questions to you, and answers, which change nothing. So a coding job where the agent gave up
+    without changing anything is not counted as failed either.
+    """
+    if job["status"] not in FINISHED:
+        return None
+    if job["status"] in ("cancelled", "needs_input") or job["status"] == "no_changes" and not repaired:
+        return "other"
+    return "succeeded" if job["status"] == "succeeded" else "failed"
 
 
 class Conflict(Exception):
@@ -147,6 +162,23 @@ class Store:
         rows = self.db.execute("SELECT * FROM jobs WHERE thread_id=? ORDER BY created_at, rowid", (thread_id,))
         return [self._dict(r) for r in rows]
 
+    def threads(self, limit=100):
+        """The newest conversations, each as a list of its jobs, oldest first."""
+        rows = self.db.execute(
+            "SELECT * FROM jobs WHERE thread_id IN (SELECT thread_id FROM jobs GROUP BY thread_id ORDER BY MAX(created_at) DESC "
+            "LIMIT ?) ORDER BY created_at, rowid", (limit,))
+        found = {}
+        for job in map(self._dict, rows):
+            found.setdefault(job["thread_id"], []).append(job)
+        return sorted(found.values(), key=lambda jobs: -jobs[-1]["created_at"])
+
+    def followed_on_page(self, job):
+        """The newest job that continues this one, as far as you did that on the admin page."""
+        while more := self._dict(self.db.execute(
+                "SELECT * FROM jobs WHERE parent_id=? AND via='page' ORDER BY created_at DESC, rowid DESC LIMIT 1", (job["id"],)).fetchone()):
+            job = self.latest(more)
+        return job
+
     def repaired_by(self, job):
         """The automatic repair of this job, if there is one."""
         return self._dict(self.db.execute("SELECT * FROM jobs WHERE parent_id=? AND repair>0", (job["id"],)).fetchone())
@@ -220,9 +252,9 @@ class Store:
     def finished_before(self, cutoff):
         return [r["id"] for r in self.db.execute("SELECT id FROM jobs WHERE finished_at < ?", (cutoff,))]
 
-    def stats(self):
+    def stats(self, since=0):
         """Counts coding jobs, and requests: a request succeeds if the last of its attempts does."""
-        jobs = [self._dict(r) for r in self.db.execute("SELECT * FROM jobs WHERE kind='code'")]
+        jobs = [self._dict(r) for r in self.db.execute("SELECT * FROM jobs WHERE kind='code' AND created_at>=?", (since,))]
         repairs = {j["parent_id"]: j for j in jobs if j["repair"]}
 
         def last(job):
@@ -231,24 +263,21 @@ class Store:
             return job
 
         def summarise(group):
-            # Left out of the rates: cancelled jobs, questions to you, and answers, which change nothing. So a coding job where
-            # the agent gave up without changing anything is not counted either; by_status shows how many.
-            def counts_in(job):
-                return job["status"] in FINISHED and job["status"] not in ("cancelled", "needs_input") and (
-                    job["status"] != "no_changes" or job["repair"])
-
-            judged = [j for j in group if counts_in(j)]
+            ended = lambda j: outcome(j, j["repair"])
+            judged = [j for j in group if ended(j) in ("succeeded", "failed")]
             won = [j for j in judged if j["status"] == "succeeded"]
             seconds = [j["agent_seconds"] for j in judged if j["agent_seconds"] is not None]
             counts = {}
             for j in group:
                 counts[j["status"]] = counts.get(j["status"], 0) + 1
             ends = [last(j) for j in group if not j["repair"]]
-            ends = [j for j in ends if counts_in(j)]
+            results = {k: sum(ended(j) == k for j in ends) for k in ("succeeded", "failed", "other")}
+            ends = [j for j in ends if ended(j) in ("succeeded", "failed")]
             good = [j for j in ends if j["status"] == "succeeded"]
             return {
                 "requests": sum(not j["repair"] for j in group),
                 "request_success_rate": round(len(good) / len(ends), 3) if ends else None,
+                "request_results": results,
                 "requests_repaired": sum(j["repair"] > 0 for j in good),
                 "jobs": len(group), "by_status": counts,
                 "success_rate": round(len(won) / len(judged), 3) if judged else None,
@@ -256,5 +285,11 @@ class Store:
                 "input_tokens": sum(j["input_tokens"] or 0 for j in group),
                 "output_tokens": sum(j["output_tokens"] or 0 for j in group),
             }
-        repos = sorted({j["repo"] for j in jobs})
-        return {**summarise(jobs), "by_repo": {r: summarise([j for j in jobs if j["repo"] == r]) for r in repos}}
+        def split(name):
+            groups = {}
+            for j in jobs:
+                groups.setdefault(name(j), []).append(j)
+            return {k: summarise(groups[k]) for k in sorted(groups)}
+
+        day = lambda j: time.strftime("%Y-%m-%d", time.localtime(self.request(j)["created_at"]))
+        return {**summarise(jobs), "by_repo": split(lambda j: j["repo"]), **({"by_day": split(day)} if since else {})}

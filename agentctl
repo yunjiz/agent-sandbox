@@ -130,6 +130,7 @@ s.add_parser("github-token", help="save the GitHub token used for pull requests"
 a = s.add_parser("pause", help="let running jobs finish, but start no new ones")
 a.add_argument("--wait", action="store_true", help="until no job is running")
 s.add_parser("resume", help="start jobs again after a pause")
+s.add_parser("admin", help="how to open the admin page")
 s.add_parser("health", help="is it running, and what is it waiting for")
 args = p.parse_args()
 
@@ -144,7 +145,12 @@ try:
 except FileNotFoundError:
     sys.exit("no API token yet: start the dispatcher first")
 
-if args.cmd == "submit":
+if args.cmd == "admin":
+    port = server.get("port", 8090)
+    print(f"Open {URL}/admin and sign in with this token. It can do everything, so keep it to yourself:\n\n  {TOKEN}\n\n"
+          f"From another computer, first run there: ssh -L {port}:127.0.0.1:{port} YOU@THIS-COMPUTER\n"
+          f"Then open http://127.0.0.1:{port}/admin on it.")
+elif args.cmd == "submit":
     if len(args.words) > 2:
         sys.exit("put the task in quotes: ./agentctl submit [repo] \"task\"")
     *repo, task = args.words

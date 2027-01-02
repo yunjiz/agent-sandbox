@@ -280,6 +280,20 @@ The same agent also answers questions. If the repo has `internet = "full"`, it c
 - **Honest about sources.** The list of websites under an answer comes from the internet proxy, not from the agent. In its first real test Qwen4 called facts "confirmed" after reading only search results. The list made that visible, and clearer instructions followed.
 - **Why not a separate research agent?** The first version had one that could reach the web but never saw code. That is safer for private code, because a web page can trick an agent into leaking what it knows. But it meant two models to choose between and work that could not move from research to code. With one agent, the `internet` setting of each repo makes that choice: `full` for public code, `packages` for private code.
 
+### The admin page
+
+A chat is good for one job, but not for seeing all of them. The admin page lists what waits for you first, then what runs, and then the history. It is plain HTML, CSS and JavaScript from the dispatcher, with no build step and nothing from other sites.
+
+![The admin page with made-up jobs](admin-page.png)
+
+- **Text from an agent cannot run there.** This matters more than in the chat, because the page can start and stop work. All text is added as text, never as HTML, only `https` links can be clicked, and a content security policy makes the browser refuse any other code.
+- **Signing in.** The API token is exchanged for a signed cookie that lasts 30 days and that scripts cannot read. Browsers send cookies to every port of a computer, so other programs may see it. It is therefore not the token, and it only works for the page.
+- **Other websites cannot press its buttons.** Every action must come from the page's own address, including the port.
+- **No settings.** Limits and internet access stay in the config file, so someone who gets in cannot loosen the sandbox.
+- **Start over, or continue.** "Start over" puts the original request in the form for a new job, where you can still change it. A reply continues with the work and the conversation.
+- **The chat follows.** If you answer a job on the page, the next message in its chat continues from there. The answer itself does not appear in the chat.
+- **Demo.** `python -m dispatcher.demo` shows made-up jobs from a temporary folder. The picture above comes from it.
+
 ## 10. Surviving failures
 
 | What goes wrong | What happens |
@@ -319,6 +333,7 @@ After a job was cancelled, stuck or out of time, a reply also continues from its
 | Agent fakes success | Original tests in a clean container | Code under test could fool its own test run, so read the diff |
 | Malicious package | Runs only in a sandbox; new npm releases are delayed | pip has no delay here, and a bad package can end up in your project |
 | Someone gets into the chat | Login, separate key, only listed repos | They could start jobs, so add a second login in front of a public site |
+| Agent text attacks the admin page | Shown as text only, strict browser policy, own sign-in | A flaw in the browser itself |
 | Dispatcher taken over | Listens only on the machine, needs a token | It controls Docker, which means it controls the machine |
 
 ## 12. How it was built
@@ -348,6 +363,7 @@ Planning began on December 29, 2026. The system was built on December 30 as a ba
 | Asking first | Questions to the user, `/plan`, unclear evaluation tasks | 288 |
 | Languages | Go, Rust, Java, C and C++, with their package sites | 294 |
 | Titles | The agent names its pull requests | 315 |
+| Admin page | See, start, stop and answer jobs in a browser | 331 |
 
 ### Problems found along the way
 
@@ -363,7 +379,7 @@ Planning began on December 29, 2026. The system was built on December 30 as a ba
 
 ## 13. Tests and results
 
-**315 automated tests** run in about two minutes. Most start a real dispatcher and real containers, but replace the AI with a scripted agent that behaves badly on demand: it lies, cheats on tests, hangs, floods the disk, forges results or crashes. That makes failures repeatable, which a real model would not. GitHub is replaced by a stand-in.
+**331 automated tests** run in about two minutes. Most start a real dispatcher and real containers, but replace the AI with a scripted agent that behaves badly on demand: it lies, cheats on tests, hangs, floods the disk, forges results or crashes. That makes failures repeatable, which a real model would not. GitHub is replaced by a stand-in.
 
 GitHub Actions runs all of them for every pull request, on GitHub's own machines and without any secrets.
 
@@ -381,6 +397,7 @@ GitHub Actions runs all of them for every pull request, on GitHub's own machines
 | test_ask.py | 15 | Questions, replies, plans, hostile questions |
 | test_evals.py | 20 | Hidden tests that need the work and accept a solution, measuring, comparing |
 | test_web.py | 23 | Web access, questions, hostile answers |
+| test_admin.py | 16 | Signing in, other websites, every action twice, hostile text, token expiry. The page itself is tried by hand in a browser |
 | test_packages.py | 11 | Installs work in every language, and 19 ways around the mirrors do not |
 
 ### The evaluation set
@@ -410,6 +427,7 @@ The live queue holds nine finished jobs, all successful. Five more trial runs th
 - Packages that download files from other sites fail during setup, as do lockfiles with direct file links (`uv`, Yarn 1).
 - Tests that need a live website fail in the check, by design.
 - Disk use inside a container is only partly limited.
+- The admin page shows the newest 100 conversations. `agentctl` finds older jobs by their id.
 
 ### Suggested order
 
@@ -435,6 +453,7 @@ Run these from the project folder.
 ./agentctl cancel ID
 ./agentctl pr ID         # open a missing pull request
 ./agentctl stats         # success rate, time, tokens
+./agentctl admin         # how to open the admin page
 ./agentctl pause         # start no new jobs, until: ./agentctl resume
 ```
 
@@ -473,6 +492,7 @@ docker logs agent-package-proxy  # what was downloaded?
 | `dispatcher/results.py` | Reading untrusted files safely |
 | `dispatcher/github.py` | Fetching code, using the token, opening pull requests |
 | `dispatcher/chat.py` | Turning jobs into a chat |
+| `dispatcher/admin.py`, `dispatcher/static/` | The admin page |
 | `dispatcher/__main__.py` | The HTTP API and its two keys |
 | `proxy/internet.py` | Deciding which connections are allowed |
 | `proxy/packages.conf` | The read-only package mirrors |

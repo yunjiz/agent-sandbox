@@ -91,6 +91,11 @@ def boot_time():
         return next(int(line.split()[1]) for line in f if line.startswith("btime"))
 
 
+def free_memory_gb():
+    with open("/proc/meminfo") as f:
+        return next(int(l.split()[1]) for l in f if l.startswith("MemAvailable")) / 1024**2
+
+
 class Cancelled(Exception):
     pass
 
@@ -241,8 +246,7 @@ class Engine:
 
     async def _not_ready(self, job):
         """Why a job cannot start right now, or None. Waiting beats failing."""
-        with open("/proc/meminfo") as f:
-            free = next(int(l.split()[1]) for l in f if l.startswith("MemAvailable")) / 1024**2
+        free = free_memory_gb()
         if free < self.c.min_free_memory_gb:
             return f"low memory: {free:.1f} GB available, {self.c.min_free_memory_gb} needed"
         proxies = [self.c.proxy, self.c.package_proxy]

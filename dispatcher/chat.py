@@ -91,6 +91,17 @@ def background_reply(text):
     return "Coding jobs only start from a chat with streaming turned on."
 
 
+def as_request(current, text):
+    """What a message asks for, as (kind of job, task). `current` is the job it replies to, if any."""
+    kind = "plan" if current and current["kind"] == "plan" else "code"
+    if m := re.match(r"/plan\s+(.+)", text, re.S):
+        return "plan", m[1]
+    asked = current and current["status"] == "needs_input"
+    if (asked or kind == "plan") and GO.fullmatch(text):
+        return (kind, PLAN_TASK) if asked and kind == "plan" else ("code", GO_TASK)
+    return kind, text
+
+
 class Chat:
     def __init__(self, cfg, engine):
         self.c, self.engine, self.store, self.reviews = cfg, engine, engine.store, engine.reviews
@@ -162,11 +173,7 @@ class Chat:
         elif m := re.match(r"/repo\s+(\S+)\s+(.+)", text, re.S):
             fresh, repo, task = True, m[1], m[2]
         asked = not fresh and current["status"] == "needs_input"  # then even "ok" is an answer
-        kind = "plan" if not fresh and current["kind"] == "plan" else "code"
-        if m := re.match(r"/plan\s+(.+)", task, re.S):
-            kind, task = "plan", m[1]
-        elif (asked or kind == "plan") and GO.fullmatch(task):
-            kind, task = (kind, PLAN_TASK) if asked and kind == "plan" else ("code", GO_TASK)
+        kind, task = as_request(None if fresh else current, task)
         if ASK_REVIEW.match(task) and (link := review.find_link(task)):
             try:
                 job = self.reviews.start(*link, task[:50_000], False)
@@ -212,7 +219,7 @@ class Chat:
         for m in reversed(messages):
             if m.get("role") == "assistant" and (found := re.match(rf"Job `({JOB_ID})`", text_of(m))):
                 if job := self.store.get(found[1]):
-                    return self.store.latest(job)
+                    return self.store.followed_on_page(self.store.latest(job))
         return None
 
     def _list(self):
