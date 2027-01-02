@@ -140,6 +140,16 @@ Closing the chat, or pressing stop, does not stop the job; send `cancel` for tha
 **Anyone who can use this model in Open WebUI can start jobs and open pull requests.** Keep the model
 private to people you trust. If Open WebUI is on the internet, put a second login in front of it.
 
+### Admin page
+`./agentctl admin` shows the address and the token to sign in with. The page lists what needs you (questions, plans, failures and
+review findings), what is running, and the last 30 days. You can start, stop, continue and answer jobs there, and it warns two
+weeks before the GitHub token expires.
+
+![The admin page with made-up jobs](docs/admin-page.png)
+
+It is only served on 127.0.0.1, never on the chat's address. From another computer, use `ssh -L 8090:127.0.0.1:8090 you@this-computer`.
+To try it with made-up jobs and no Docker: `.venv/bin/python -m dispatcher.demo`.
+
 ### Shutdowns, reboots and backups
 While an agent works, its files and conversation are saved every 2 minutes (`checkpoint_s`). If its sandbox is cut off, by a reboot
 or a power failure, the same job goes on from there in a new sandbox. After 5 reboots it is given up. A review simply begins again.
@@ -190,6 +200,7 @@ The check never gets this access, so tests that need a live website will fail th
 | `image/languages/` | Settings that make Maven, Gradle and Cargo use those mirrors |
 | `proxy/internet.py` | Optional access to websites, per job |
 | `dispatcher/chat.py` | Makes jobs available as a chat model |
+| `dispatcher/admin.py`, `dispatcher/static/` | The admin page: signing in, what it shows, and the page itself |
 | `image/run-task.sh` | What happens inside a sandbox |
 | `image/run-review.sh` | The same for a review: find problems, then try to disprove them |
 | `image/instructions.md` | What every agent is told about how its work is checked |

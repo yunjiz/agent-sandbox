@@ -160,6 +160,7 @@ class GitHub:
     def __init__(self, folder, token_file, api="https://api.github.com", web="https://github.com"):
         self.folder, self.token_file, self.api, self.web = folder, token_file, api, web
         self.locks = {}
+        self.expires = ""  # the token's last day, if GitHub named one
 
     def token(self):
         return read_token(self.token_file)
@@ -402,6 +403,7 @@ class GitHub:
             data=json.dumps(body).encode() if body is not None else None)
         try:
             with urllib.request.urlopen(request, timeout=30) as r:
+                self.expires = (r.headers.get("github-authentication-token-expiration") or "")[:10]
                 return json.load(r)
         except urllib.error.HTTPError as e:
             text = e.read(2000).decode(errors="replace")
