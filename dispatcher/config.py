@@ -87,11 +87,14 @@ class Config:
     internet_dir: Path = Path("data/internet")
     github_api: str = "https://api.github.com"
     github_web: str = "https://github.com"
+    github_login: str = "https://github.com"
     model_url: str = "http://127.0.0.1:8000/v1/models"
     chat_host: str = ""        # empty: no chat access
     chat_port: int = 8091
     chat_users: bool = False   # whether the chat app says who is asking, see users.py. Otherwise everybody there is you
     chat_owner: str = ""       # your own user id in the chat app
+    github_app: str = ""       # the GitHub App that other users connect with, see accounts.py: its name in links
+    github_client_id: str = ""  # and its public client id
     default_repo: str = ""
     review_repos: tuple[str, ...] = ()  # more GitHub repos where a review may be posted if you ask
     more_repos: tuple[str, ...] = ()    # GitHub repos that jobs may change without a section of their own
@@ -113,6 +116,10 @@ class Config:
             raise ValueError("in [chat], users must be true or false, and owner an Open WebUI user id")
         if self.chat_owner and not self.chat_users:
             raise ValueError("in [chat], owner only works together with users = true")  # or everybody would still count as you
+        if bool(self.github_app) != bool(self.github_client_id) or self.github_app and not self.chat_users:
+            raise ValueError("in [chat], github_app and github_client_id only work together, and with users = true")
+        if not re.fullmatch(r"[a-z0-9-]*", str(self.github_app)) or not re.fullmatch(r"[A-Za-z0-9._-]*", str(self.github_client_id)):
+            raise ValueError("github_app must be as in https://github.com/apps/<name>, and github_client_id as on the app's page")
         if not isinstance(self.review_repos, (list, tuple)) or not all(re.fullmatch(NAME, str(r)) for r in self.review_repos):
             raise ValueError('review_repos must be a list like ["owner/name"]')
         if not isinstance(self.more_repos, (list, tuple)) or not all(re.fullmatch(f"{NAME}|{PATTERN}", str(r)) for r in self.more_repos):
@@ -145,7 +152,8 @@ def load(path) -> Config:
     chat = raw.get("chat", {})
     if chat.get("enabled"):
         values |= {"chat_host": chat.get("host", "172.17.0.1"), "chat_port": chat.get("port", 8091),
-                   "chat_users": chat.get("users", False), "chat_owner": chat.get("owner", "")}
+                   "chat_users": chat.get("users", False), "chat_owner": chat.get("owner", ""),
+                   "github_app": chat.get("github_app", ""), "github_client_id": chat.get("github_client_id", "")}
     values["default_repo"] = raw.get("default_repo", "")
     values["review_repos"] = raw.get("review_repos", ())
     values["more_repos"] = raw.get("more_repos", ())

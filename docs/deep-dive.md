@@ -2,7 +2,7 @@
 
 A self-hosted system that turns a sentence into a tested pull request, using a local language model and a new, sealed container for every job. For setup and daily use, see the [README](../README.md). For more about follow-ups, repairs, web research and reviews, see [the new features](features.md).
 
-**In short.** The agent works in a container with no secrets and almost no network. A separate container re-runs the original tests, because the agent's own word is not enough. If a request changes what they check, you are told. The dispatcher, which holds the only GitHub token, then opens a pull request for a person to review. It all works end to end, from a chat message to a merged change. So far it has been tried only on small tasks, and hard or vague tasks have not been measured yet.
+**In short.** The agent works in a container with no secrets and almost no network. A separate container re-runs the original tests, because the agent's own word is not enough. If a request changes what they check, you are told. The dispatcher, which alone holds the GitHub tokens, then opens a pull request for a person to review. It all works end to end, from a chat message to a merged change. So far it has been tried only on small tasks, and hard or vague tasks have not been measured yet.
 
 *Describes the project as of January 2, 2027. The diagrams are drawn by [`diagrams.py`](diagrams.py).*
 
@@ -37,7 +37,7 @@ Three ideas shape everything else:
 
 ### What it is not
 
-It is built for one machine and only for coding. So far one person uses it. Support for a few trusted people is being added: the chat can already tell them apart (section 9), but they cannot start jobs yet. It is not a general assistant like Hermes Agent or OpenClaw. The closest relatives are background coding agents such as Open-Inspect and Grok Workhorse. What stands out here is the combination: a local model, a new container per job, no credentials inside it, and independent checks.
+It is built for one machine and only for coding. So far one person uses it. It is being prepared for a few trusted people, each with their own GitHub account (section 9). Limits for each user are still missing. It is not a general assistant like Hermes Agent or OpenClaw. The closest relatives are background coding agents such as Open-Inspect and Grok Workhorse. What stands out here is the combination: a local model, a new container per job, no credentials inside it, and independent checks.
 
 ## 2. Architecture
 
@@ -61,7 +61,7 @@ It is built for one machine and only for coding. So far one person uses it. Supp
 
 *With `users = true`. Without it, everybody in the chat counts as the owner of the machine.*
 
-There are two ways in, and they are trusted differently. The API token opens everything, so it stays on the machine. The chat key only proves that a request comes from Open WebUI. Which person it comes from is a separate, signed statement, and from there on the dispatcher treats every message as one user's: it looks up jobs, repos and reviews for that user only. Section 9 has the details.
+There are two ways in, and they are trusted differently. The API token opens everything, so it stays on the machine. The chat key only proves that a request comes from Open WebUI. Which person it comes from is a separate, signed statement, and from there on the dispatcher treats every message as one user's: it looks up jobs, repos and reviews for that user only. On GitHub, each job acts with the account of its owner. Section 9 has the details.
 
 The dispatcher is a normal process on the host, not a container. It has to start containers, and access to Docker is as powerful as full control of the machine. Putting it in a container would hide that fact without reducing it.
 
@@ -185,7 +185,7 @@ Every agent is also told up front which commands will check its work, in `image/
 
 ## 8. Pull requests and the shared repo
 
-Only one module, `dispatcher/github.py`, uses the GitHub token, and it runs outside the sandbox. The token is limited to chosen repos and two permissions: contents and pull requests.
+Only `dispatcher/github.py` uses GitHub tokens, and it runs outside the sandbox. Your own jobs use your token, and those of other users theirs (section 9). Your token is limited to chosen repos and two permissions: contents and pull requests.
 
 | Rule | Reason |
 |---|---|
@@ -279,9 +279,28 @@ Open WebUI has its own users and passwords, so the dispatcher needs none. It onl
 - **A chat is not proof.** The dispatcher finds a conversation's job by its number in the earlier replies, and a user can edit those or make them up. So each number is looked up together with the owner. Somebody else's job gets the same answer as one that does not exist, so the answer does not even tell that it exists.
 - **Being an admin in Open WebUI gives no rights here.** Only the id in `owner` counts.
 - **Little is stored:** id, name, and when a user first and last wrote. Not the mail address, which is also in the header.
-- **Guests cannot start anything yet.** All repos are used with the owner's GitHub token, and this must not happen for somebody else. The chat refuses first, and the engine refuses again if the chat ever misses a case.
+- **Guests need their own GitHub account.** Until they connect one they have no repos, so nothing can start. The chat refuses first, and the engine refuses again if the chat ever misses a case.
 
-Next come `/connect`, for everybody's own GitHub account, and then limits for each user and a way to block one.
+Still missing are limits for each user and a way to block one.
+
+#### Everybody's own GitHub account
+
+![Connecting an account](images/connect.svg)
+
+*`/connect` in the chat. The code is useless to anybody who does not enter it in their own browser.*
+
+The person who runs the machine registers a GitHub App once. It may read and write code and pull requests, and nothing else. Guests connect with GitHub's device flow (`dispatcher/accounts.py`).
+
+- **Why not let everybody paste a token?** It would stay in the chat history, often with access to more than needed. Here the token never passes through the chat. It can do only what both the app and the user may do, in the repos that the user chose, for 8 hours.
+- **Nothing secret to set up.** This way of signing in needs only the app's public id, so there is no app secret that could leak.
+- **One client per user.** Each has its own token, list of repos and copies of code. A job asks for the client of its owner, and a guest's client has no way to your token. If two users work in the same repo, each has a separate copy, because one of them may lose access later.
+- **Renewing.** GitHub replaces both tokens each time, and the old ones stop working at once. So only one renewal runs at a time, and the new tokens are on disk before anybody uses them. If the machine dies between GitHub's answer and that moment, the user has to connect again.
+- **Taken back on GitHub?** The next request is refused, the tokens are deleted here, and the chat asks the user to connect again. Such a job fails instead of waiting, so it holds up nobody else.
+- **`/disconnect`** deletes the tokens first, stops the user's jobs, waits for them, and then deletes the copies of code. The waiting matters: in a test, a job that was just fetching put its copy back.
+- **You cannot act as somebody else.** On the admin page and with `agentctl` you can look at a guest's job and stop it. Going on with it would push to GitHub in their name, so that is refused.
+- **Guests' agents have full internet access,** also in private repos. This was a decision for trusted people: a web page that tricks an agent could make it leak the code it works on.
+
+**What remains.** The tokens are in files that only the account of the dispatcher can read, but not encrypted. And as with every device sign-in, somebody could start it and talk another person into entering the code. So enter only a code that you asked for yourself.
 
 **What signing does not cover.** Open WebUI decides who somebody is, so whoever controls Open WebUI or its secret can be anybody. It also sends the header to all its model connections, and each could use it for five minutes, so only trusted ones should be added. And the person who runs the machine can see everything.
 
@@ -363,13 +382,13 @@ After a job was cancelled, stuck or out of time, a reply also continues from its
 |---|---|---|
 | The agent deletes or reads your files | Only a copy of one repo is in the container | Containers share the host's kernel, so a kernel flaw could allow an escape |
 | Text on a web page or in a file tricks the agent | No secrets, narrow network, human review | It can still write bad code, or leak the repo if websites are allowed |
-| Stolen GitHub token | Never in the sandbox; limited to chosen repos | Anyone with your host account can read it |
+| Stolen GitHub token | Never in the sandbox; limited to chosen repos; those of guests end after 8 hours unless renewed | Anyone with your host account can read them |
 | Code that tells the reviewer to approve | Told to report such text; a review approves nothing | It may still miss a real problem, so read the diff yourself |
 | The agent commits a key or token | Changes with a known kind of secret are not pushed; in texts it is cut out | Only well-known formats are found, not ordinary passwords |
 | Agent fakes success | Original tests in a clean container | Code under test could fool its own test run, so read the diff |
 | Malicious package | Runs only in a sandbox; new npm releases are delayed | pip has no delay here, and a bad package can end up in your project |
 | Someone gets into the chat | Login, separate key, only listed repos | With your login they could start jobs, so add a second login in front of a public site |
-| One user reaches another's jobs or repos | Signed user, an owner on every job, no repos for guests | Whoever controls Open WebUI can be anybody |
+| One user reaches another's jobs or repos | Signed user, an owner on every job, and a GitHub client, token and code copies for each user | Whoever controls Open WebUI can be anybody |
 | Agent text attacks the admin page | Shown as text only, strict browser policy, own sign-in | A flaw in the browser itself |
 | Dispatcher taken over | Listens only on the machine, needs a token | It controls Docker, which means it controls the machine |
 
@@ -403,6 +422,7 @@ Planning began on December 29, 2026. The system was built on December 30 as a ba
 | Admin page | See, start, stop and answer jobs in a browser | 331 |
 | Several repos | One message, a job and a pull request in each repo | 368 |
 | Users | The chat says who is asking, and every job has an owner | 405 |
+| Accounts | Guests connect their own GitHub account | 427 |
 
 ### Problems found along the way
 
@@ -418,7 +438,7 @@ Planning began on December 29, 2026. The system was built on December 30 as a ba
 
 ## 13. Tests and results
 
-**405 automated tests** run in about two minutes. Most start a real dispatcher and real containers, but replace the AI with a scripted agent that behaves badly on demand: it lies, cheats on tests, hangs, floods the disk, forges results or crashes. That makes failures repeatable, which a real model would not. GitHub is replaced by a stand-in.
+**427 automated tests** run in about two minutes. Most start a real dispatcher and real containers, but replace the AI with a scripted agent that behaves badly on demand: it lies, cheats on tests, hangs, floods the disk, forges results or crashes. That makes failures repeatable, which a real model would not. GitHub is replaced by a stand-in.
 
 GitHub Actions runs all of them for every pull request, on GitHub's own machines and without any secrets.
 
@@ -439,6 +459,7 @@ GitHub Actions runs all of them for every pull request, on GitHub's own machines
 | test_admin.py | 16 | Signing in, other websites, every action twice, hostile text, token expiry. The page itself is tried by hand in a browser |
 | test_repos.py | 37 | Which repos may be used, splitting a message, going on with one, useless answers from the model |
 | test_users.py | 37 | Forged and expired signatures, two people who try each other's jobs, guests who start nothing |
+| test_accounts.py | 22 | Connecting, renewing and losing tokens, whose token is used, two guests in one repo, disconnecting during a job |
 | test_packages.py | 11 | Installs work in every language, and 19 ways around the mirrors do not |
 
 ### The evaluation set
@@ -474,7 +495,7 @@ The live queue holds nine finished jobs, all successful. Five more trial runs th
 
 1. **Add a second login** in front of any chat page that is reachable from the internet.
 2. **Catch more small mistakes:** most hard evaluation jobs now finish, but 6 of 10 with a mistake that the repo's own tests miss.
-3. **Several users:** their own GitHub accounts, then limits and blocking. Until both are done, nobody else should get the model.
+3. **Several users:** limits for each, and blocking. Until that is done, nobody else should get the model.
 4. **Stronger isolation,** such as gVisor or small virtual machines, before anyone you do not trust uses it.
 5. **Write a small agent loop** and compare it with OpenCode on the same tasks. This is the best way to learn what the agent itself does.
 
@@ -535,6 +556,7 @@ docker logs agent-package-proxy  # what was downloaded?
 | `dispatcher/github.py` | Fetching code, using the token, opening pull requests |
 | `dispatcher/chat.py` | Turning jobs into a chat |
 | `dispatcher/users.py` | Checking who sent a chat message |
+| `dispatcher/accounts.py` | The GitHub accounts of other users |
 | `dispatcher/split.py` | Deciding which repos a message means |
 | `dispatcher/admin.py`, `dispatcher/static/` | The admin page |
 | `dispatcher/__main__.py` | The HTTP API and its two keys |
@@ -567,4 +589,4 @@ The tests attack it from inside: private addresses, encoded paths, forged files,
 
 ### What would change for many users?
 
-For a few trusted people, little: a signed user, an owner on every job, and everybody's own GitHub account and limits. The first two exist. For strangers, also virtual machines or gVisor instead of plain containers. For many, a real queue across several machines.
+For a few trusted people, little: a signed user, an owner on every job, everybody's own GitHub account, and limits. All but the limits exist. For strangers, also virtual machines or gVisor instead of plain containers. For many, a real queue across several machines.

@@ -156,7 +156,7 @@ the model private. If Open WebUI is on the internet, put a second login in front
 
 ### Several users
 Open WebUI can tell the dispatcher who sent a message, in a signed header. Then every job has an owner, and nobody can see, continue
-or stop the jobs of somebody else. Guests cannot start jobs yet: that needs their own GitHub account, which comes next.
+or stop the jobs of somebody else. Guests connect their own GitHub account. Their jobs use only that account, never yours.
 
 1. In `config.local.toml`, add `users = true` under `[chat]` and restart the dispatcher. It creates the secret `data/user-key`. Until
    step 2 is done, the chat answers with an error, because nobody is signed.
@@ -166,8 +166,27 @@ or stop the jobs of somebody else. Guests cannot start jobs yet: that needs thei
    ```
 3. Send any message to `coding-agent`. The reply shows your Open WebUI id. Add `owner = "<that id>"` under `[chat]` and restart the
    dispatcher. You have all your repos and earlier jobs again, and everybody else is a guest.
+4. Register a GitHub App, so that guests can connect their accounts: open https://github.com/settings/apps/new and fill in
+   - **Name:** anything that is free, for example `yourname-agents`. **Homepage URL:** the address of your project.
+   - **Expire user authorization tokens:** on. **Enable Device Flow:** on. **Webhook > Active:** off.
+   - **Repository permissions:** `Contents` and `Pull requests`, both "Read and write". Nothing else.
+   - **Where can this app be installed:** "Any account".
 
-`agentctl` and the admin page are for you, who run the machine. They show the jobs of all users. Open WebUI sends the signed header
+   It needs no client secret and no private key. Put its name, as in its address `github.com/apps/<name>`, and its Client ID under
+   `[chat]`, and restart the dispatcher:
+   ```toml
+   github_app = "yourname-agents"
+   github_client_id = "Iv23..."
+   ```
+
+A guest then sends `/connect`, enters the code it shows on github.com, and chooses the repos that the app may use. `/repos` lists them,
+`/repo <name>` chooses the one to use if a message names none, and `/disconnect` deletes their tokens and copies of code here. These
+repos have no `test_command`, so their pull requests are drafts that wait for the repo's own CI. Their agents have full internet access.
+
+**Do not invite anybody yet.** Limits for each user and a way to block one are still missing.
+
+`agentctl` and the admin page are for you, who run the machine. They show the jobs of all users. You can stop a guest's job there, but not
+go on with it, because that would act in their name on GitHub. Tell guests that you can see their jobs and code. Open WebUI sends the signed header
 to all its model connections, so only add connections you trust while this is on.
 
 ### Admin page
@@ -225,7 +244,8 @@ The check never gets this access, so tests that need a live website will fail th
 | `dispatcher/results.py` | Reads the sandbox's files, which are never trusted |
 | `dispatcher/__main__.py` | The HTTP API |
 | `dispatcher/review.py` | Reviews: which findings to keep, how to show, post and fix them |
-| `dispatcher/github.py` | Fetches code and opens pull requests; the only user of the GitHub token |
+| `dispatcher/github.py` | Fetches code and opens pull requests; the only user of GitHub tokens |
+| `dispatcher/accounts.py` | The GitHub accounts of other users: connecting, renewing tokens, their repos |
 | `proxy/packages.conf` | Read-only mirrors of npm, PyPI, Maven, Go and crates.io |
 | `image/languages/` | Settings that make Maven, Gradle and Cargo use those mirrors |
 | `proxy/internet.py` | Optional access to websites, per job |

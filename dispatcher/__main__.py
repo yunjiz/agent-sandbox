@@ -95,6 +95,12 @@ def create_app(cfg, make_engine=Engine, make_admin=admin.Admin):
             raise HTTPException(404, "no such job")
         return job
 
+    def own(job):
+        """For what would act on GitHub, or go on with the work. That of other users needs their account, so only they can do it."""
+        if job["owner"]:
+            raise HTTPException(409, "this job belongs to another user. You can look at it and stop it, but only they can go on with it")
+        return job
+
     @api.get("/health")
     async def health():
         e = state["engine"]
@@ -124,7 +130,7 @@ def create_app(cfg, make_engine=Engine, make_admin=admin.Admin):
 
     @api.post("/jobs", status_code=202)
     async def submit(new: NewJob, response: Response):
-        parent = find(new.parent_id) if new.parent_id else None
+        parent = own(find(new.parent_id)) if new.parent_id else None
         repo = new.repo or (parent["repo"] if parent else cfg.default_repo)
         if not find_repo(cfg.repos, repo):
             await state["engine"].find_repos()
@@ -169,7 +175,7 @@ def create_app(cfg, make_engine=Engine, make_admin=admin.Admin):
         reviews = state["engine"].reviews
         try:
             if job := state["engine"].store.get(new.target):
-                return reviews.again(job)
+                return reviews.again(own(job))
             if not (link := find_link(new.target)):
                 raise HTTPException(400, "give a job id, or a link like https://github.com/owner/name/pull/1")
             return reviews.start(*link, f"Review {new.target}", False)
@@ -180,7 +186,7 @@ def create_app(cfg, make_engine=Engine, make_admin=admin.Admin):
     async def post_review(job_id: str):
         reviews = state["engine"].reviews
         try:
-            job = reviews.finished(find(job_id))
+            job = reviews.finished(own(find(job_id)))
             await reviews.post(job)
         except Problem as e:
             raise HTTPException(409, str(e))
@@ -190,7 +196,7 @@ def create_app(cfg, make_engine=Engine, make_admin=admin.Admin):
     async def fix(job_id: str, choice: Choice, request: Request):
         """Asks the coding agent to fix findings: "all", a severity, or numbers such as "1 3"."""
         try:
-            job = state["engine"].reviews.fix(find(job_id), choice.findings)
+            job = state["engine"].reviews.fix(own(find(job_id)), choice.findings)
         except Problem as e:
             raise HTTPException(409, str(e))
         if request.scope["path"].startswith("/admin/"):
@@ -205,7 +211,7 @@ def create_app(cfg, make_engine=Engine, make_admin=admin.Admin):
     @api.post("/jobs/{job_id}/pr")
     async def pull_request(job_id: str):
         """Opens a missing pull request: after an error, or for work that failed the tests."""
-        job = find(job_id)
+        job = own(find(job_id))
         if job["pr_url"]:
             return job
         if job["kind"] != "code" or job["status"] not in ("succeeded", "tests_failed"):
@@ -271,7 +277,7 @@ def create_app(cfg, make_engine=Engine, make_admin=admin.Admin):
     @api.post("/jobs/{job_id}/reply", status_code=202)
     async def reply(job_id: str, new: Reply):
         """Goes on with a conversation, as a message in the chat would: "go" has a plan built."""
-        current = state["admin"].current(find(job_id))
+        current = state["admin"].current(own(find(job_id)))
         if not current:
             raise HTTPException(409, "there is no coding job to go on with")
         if busy := state["engine"].working_on(current["thread_id"]):
